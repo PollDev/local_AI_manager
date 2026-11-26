@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+"""
+Nemotron Manager — gestor gráfico para llama-server (llama.cpp).
+
+Arranca y para llama-server, elige modelo .gguf, parámetros por perfil
+(torre / portátil), muestra estado, VRAM y log. Todo en local.
+"""
+import os
+import shlex
+import socket
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication, QTextCursor
+from PySide6.QtNetwork import (QLocalServer, QLocalSocket,
+                               QNetworkAccessManager, QNetworkRequest)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
+                               QFileDialog, QFormLayout, QGroupBox,
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+                               QMessageBox, QPlainTextEdit, QProgressBar,
+                               QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
+                               QWidget)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from nm_common import (APP_ID, engine_lib_dirs, expand, find_models,  # noqa: E402
+                       load_config, port_in_use, save_config, server_binary)
+from nm_assistant import AssistantTab  # noqa: E402
+from nm_downloads import DownloadsDialog  # noqa: E402
+
+# Estados del servidor
+STOPPED, LOADING, READY, ERROR = range(4)
+STATE_INFO = {
+    STOPPED: ("Parado", "#888888"),
+    LOADING: ("Cargando…", "#d9a400"),
+    READY: ("Listo", "#2ea043"),
+    ERROR: ("Error", "#d73a49"),
+}
+
+
+# ------------------------------------------------------------- ventana
+class Collapsible(QWidget):
+    """Cabecera ▸/▾ que muestra u oculta un widget."""
+
+    def __init__(self, title: str, content: QWidget, parent=None):
+        super().__init__(parent)
+        self.content = content
+        self.btn = QToolButton(text=f" {title}", checkable=True)
+        self.btn.setStyleSheet("QToolButton { border: none; font-weight: bold; }")
+        self.btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn.setArrowType(Qt.RightArrow)
+        self.btn.toggled.connect(self.set_open)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.btn)
+        lay.addWidget(content)
+        content.setVisible(False)
+
+    def set_open(self, on: bool):
+        if self.btn.isChecked() != on:
+            self.btn.setChecked(on)
+            return
+        self.btn.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self.content.setVisible(on)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Nemotron Manager")
+        self.cfg = load_config()
+        self.state = STOPPED
+        self.active_port = None
+        self.stopping = False
+        self.health_pending = False
+        self.current_profile = None
+
+        # proceso llama-server
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._read_output)
+        self.proc.finished.connect(self._on_finished)
+        self.proc.errorOccurred.connect(self._on_proc_error)
+
+        # sondeo de salud
+        self.net = QNetworkAccessManager(self)
+        self.health_timer = QTimer(self, interval=1000)
+        self.health_timer.timeout.connect(self._poll_health)
+
+        # sondeo de VRAM
+        self.vram_proc = QProcess(self)
+        self.vram_proc.finished.connect(self._on_vram)
+        self.vram_proc.errorOccurred.connect(self._on_vram_error)
+        self.vram_timer = QTimer(self, interval=2000)
+        self.vram_timer.timeout.connect(self._poll_vram)
+
+        self._build_ui()
+        self._fill_profiles()
+        self._refresh_models()
+        self._load_profile(self.profile_combo.currentText())
+        self._set_state(STOPPED)
+
+        self._poll_vram()
+        self.vram_timer.start()
+
+    # ---------------------------------------------------------------- UI
+    def _build_ui(self):
+        central = QWidget()
+        root = QVBoxLayout(central)
+
+        # perfil + estado
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Perfil:"))
+        self.profile_combo = QComboBox()
+        self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
+        top.addWidget(self.profile_combo)
+        self.dl_btn = QPushButton("Descargas…")
+        self.dl_btn.clicked.connect(self.open_downloads)
+        top.addWidget(self.dl_btn)
+        top.addStretch()
+        self.state_label = QLabel()
+        f = self.state_label.font()
+        f.setBold(True)
+        self.state_label.setFont(f)
+        top.addWidget(self.state_label)
+        root.addLayout(top)
+
+        # parámetros
+        self.params_box = QGroupBox("Modelo")
+        form = QFormLayout(self.params_box)
+
+        model_row = QHBoxLayout()
+        self.model_combo = QComboBox()
+        self.model_combo.setMinimumWidth(320)
+        model_row.addWidget(self.model_combo, 1)
+        refresh = QToolButton(text="⟳", toolTip="Volver a buscar modelos")
+        refresh.clicked.connect(self._refresh_models)
+        model_row.addWidget(refresh)
+        form.addRow("Modelo:", model_row)
+
+        self.ngl_spin = QSpinBox(minimum=-1, maximum=999,
+                                 toolTip="Capas en GPU (-ngl). 99 = todas. "
+                                         "Auto = llama.cpp ajusta según la VRAM libre")
+        self.ngl_spin.setSpecialValueText("Auto")
+        self.ctx_spin = QSpinBox(minimum=512, maximum=1_048_576, singleStep=1024,
+                                 toolTip="Tamaño de contexto (-c)")
+        nums = QHBoxLayout()
+        nums.addWidget(self.ngl_spin)
+        nums.addWidget(QLabel("   Contexto:"))
+        nums.addWidget(self.ctx_spin)
+        nums.addStretch()
+        form.addRow("GPU (ngl):", nums)
+
+        self.port_spin = QSpinBox(minimum=1024, maximum=65535)
+        self.reasoning_chk = QCheckBox("Razonamiento",
+                                       toolTip="Desactivado añade --reasoning-budget 0")
+        port_row = QHBoxLayout()
+        port_row.addWidget(self.port_spin)
+        port_row.addSpacing(16)
+        port_row.addWidget(self.reasoning_chk)
+        port_row.addStretch()
+        form.addRow("Puerto:", port_row)
+
+        self.extra_edit = QLineEdit(placeholderText="p. ej. --n-cpu-moe 30 -fa on")
+        form.addRow("Args extra:", self.extra_edit)
+        root.addWidget(self.params_box)
+
+        # VRAM
+        vram_row = QHBoxLayout()
+        vram_row.addWidget(QLabel("VRAM"))
+        self.vram_bar = QProgressBar(textVisible=True)
+        self.vram_bar.setValue(0)
+        self.vram_bar.setFormat("—")
+        vram_row.addWidget(self.vram_bar, 1)
+        root.addLayout(vram_row)
+
+        # botones
+        btns = QHBoxLayout()
+        self.start_btn = QPushButton()
+        self.start_btn.setMinimumWidth(110)
+        self.start_btn.clicked.connect(self._toggle_server)
+        self.web_btn = QPushButton("Abrir chat web")
+        self.web_btn.clicked.connect(self._open_web)
+        self.api_btn = QPushButton("Copiar API")
+        self.api_btn.clicked.connect(self._copy_api)
+        btns.addWidget(self.start_btn)
+        btns.addWidget(self.web_btn)
+        btns.addWidget(self.api_btn)
+        btns.addStretch()
+        root.addLayout(btns)
+
+        # ajustes de rutas
+        paths = QWidget()
+        pform = QFormLayout(paths)
+        pform.setContentsMargins(12, 0, 0, 0)
+        self.bin_edit = QLineEdit(self.cfg["llama_server"])
+        self.bin_edit.setPlaceholderText("vacío = el instalado desde Descargas")
+        self.dir_edit = QLineEdit(self.cfg["models_dir"])
+        pform.addRow("llama-server manual:", self._with_browse(self.bin_edit, folder=False))
+        pform.addRow("Carpeta modelos:", self._with_browse(self.dir_edit, folder=True))
+        self.bin_edit.editingFinished.connect(self._paths_changed)
+        self.dir_edit.editingFinished.connect(self._paths_changed)
+        root.addWidget(Collapsible("Ajustes", paths))
+
+        # log
+        self.log = QPlainTextEdit(readOnly=True)
+        self.log.setMaximumBlockCount(5000)
+        self.log.setMinimumHeight(180)
+        mono = QFont("monospace")
+        mono.setStyleHint(QFont.Monospace)
+        mono.setPointSize(9)
+        self.log.setFont(mono)
+        self.log_section = Collapsible("Log", self.log)
+        root.addWidget(self.log_section)
+
+        root.addStretch()
+        self.assistant = AssistantTab(self)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(central, "Servidor")
+        self.tabs.addTab(self.assistant, "Asistente")
+        self.setCentralWidget(self.tabs)
+        self.resize(820, 680)
+        self.statusBar()
+
+    def _with_browse(self, edit: QLineEdit, folder: bool) -> QWidget:
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(edit, 1)
+        b = QToolButton(text="…")
+
+        def browse():
+            start = expand(edit.text()) or str(Path.home())
+            if folder:
+                p = QFileDialog.getExistingDirectory(self, "Carpeta de modelos", start)
+            else:
+                p, _ = QFileDialog.getOpenFileName(self, "Ejecutable llama-server", start)
+            if p:
+                edit.setText(p)
+                self._paths_changed()
+
+        b.clicked.connect(browse)
+        lay.addWidget(b)
+        return w
+
+    # ----------------------------------------------------------- perfiles
+    def _fill_profiles(self):
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        names = list(self.cfg["profiles"])
+        self.profile_combo.addItems(names)
+        host = socket.gethostname()
+        pick = next((n for n, p in self.cfg["profiles"].items()
+                     if p.get("hostname") and p["hostname"] == host), None)
+        pick = pick or (self.cfg.get("last_profile") if self.cfg.get("last_profile") in names
+                        else names[0] if names else None)
+        if pick:
+            self.profile_combo.setCurrentText(pick)
+        self.profile_combo.blockSignals(False)
+
+    def _on_profile_changed(self, name: str):
+        if self.current_profile:
+            self._save_profile()
+        self._load_profile(name)
+
+    def _load_profile(self, name: str):
+        prof = self.cfg["profiles"].get(name)
+        if prof is None:
+            return
+        self.current_profile = name
+        self.ngl_spin.setValue(int(prof["ngl"]))
+        self.ctx_spin.setValue(int(prof["ctx"]))
+        self.port_spin.setValue(int(prof["port"]))
+        self.reasoning_chk.setChecked(bool(prof["reasoning"]))
+        self.extra_edit.setText(prof["extra_args"])
+        idx = self.model_combo.findData(prof["model"])
+        if idx >= 0:
+            self.model_combo.setCurrentIndex(idx)
+
+    def _save_profile(self):
+        if not self.current_profile:
+            return
+        prof = self.cfg["profiles"][self.current_profile]
+        prof.update(
+            model=self.model_combo.currentData() or prof.get("model", ""),
+            ngl=self.ngl_spin.value(),
+            ctx=self.ctx_spin.value(),
+            port=self.port_spin.value(),
+            reasoning=self.reasoning_chk.isChecked(),
+            extra_args=self.extra_edit.text().strip(),
+        )
+        self.cfg["last_profile"] = self.current_profile
+        try:
+            save_config(self.cfg)
+        except OSError as e:
+            self.statusBar().showMessage(f"No se pudo guardar la config: {e}", 5000)
+
+    def _paths_changed(self):
+        self.cfg["llama_server"] = self.bin_edit.text().strip()
+        self.cfg["models_dir"] = self.dir_edit.text().strip()
+        self._refresh_models()
+        self._save_profile()
+
+    def _refresh_models(self):
+        keep = self.model_combo.currentData()
+        if not keep and self.current_profile:
+            keep = self.cfg["profiles"][self.current_profile].get("model")
+        self.model_combo.clear()
+        root = Path(expand(self.cfg["models_dir"]))
+        for p in find_models(self.cfg["models_dir"]):
+            size = p.stat().st_size / 1024 ** 3
+            try:
+                label = str(p.relative_to(root))
+            except ValueError:
+                label = p.name
+            self.model_combo.addItem(f"{label}  ({size:.1f} GB)", str(p))
+        if self.model_combo.count() == 0:
+            self.model_combo.addItem("— No hay .gguf en la carpeta de modelos —", None)
+        idx = self.model_combo.findData(keep)
+        if idx >= 0:
+            self.model_combo.setCurrentIndex(idx)
+
+    # ------------------------------------------------------------ servidor
+    def _toggle_server(self):
+        if self.proc.state() == QProcess.NotRunning:
+            self.start_server()
+        else:
+            self.stop_server()
+
+    def start_server(self):
+        binary = server_binary(self.cfg)
+        if not (binary and os.path.isfile(binary) and os.access(binary, os.X_OK)):
+            self._fail("No hay motor llama.cpp instalado.\n\n"
+                       "Instálalo desde Descargas (o indica uno manual en Ajustes).")
+            return self.open_downloads()
+        model = self.model_combo.currentData()
+        if not model or not os.path.isfile(model):
+            self._fail("No hay ningún modelo seleccionado.\n\nDescarga uno desde Descargas.")
+            return self.open_downloads()
+        port = self.port_spin.value()
+        if port_in_use(port):
+            return self._fail(f"El puerto {port} ya está en uso.\n"
+                              "¿Hay otro llama-server u Ollama en marcha?")
+        try:
+            extra = shlex.split(self.extra_edit.text())
+        except ValueError as e:
+            return self._fail(f"Args extra mal formados: {e}")
+
+        self._save_profile()
+        args = ["-m", model]
+        if self.ngl_spin.value() >= 0:
+            args += ["-ngl", str(self.ngl_spin.value())]
+        args += ["-c", str(self.ctx_spin.value()),
+                "--host", "127.0.0.1", "--port", str(port),
+                "--jinja"]
+        if not ({"-np", "--parallel"} & set(extra)):
+            args += ["-np", "1"]          # un solo usuario: menos VRAM en cachés
+        if not self.reasoning_chk.isChecked():
+            args += ["--reasoning-budget", "0"]
+        args += extra
+
+        self.log.clear()
+        self._log("$ " + " ".join(shlex.quote(a) for a in [binary, *args]) + "\n")
+        self.active_port = port
+        self.stopping = False
+        env = QProcessEnvironment.systemEnvironment()
+        libs = engine_lib_dirs(self.cfg, binary)
+        old = env.value("LD_LIBRARY_PATH", "")
+        env.insert("LD_LIBRARY_PATH", ":".join(libs + ([old] if old else [])))
+        self.proc.setProcessEnvironment(env)
+        self._set_state(LOADING)
+        self.proc.start(binary, args)
+        self.health_timer.start()
+
+    def stop_server(self, blocking: bool = False):
+        if self.proc.state() == QProcess.NotRunning:
+            return
+        self.stopping = True
+        self.statusBar().showMessage("Parando servidor…")
+        self.proc.terminate()
+        if blocking:
+            if not self.proc.waitForFinished(5000):
+                self.proc.kill()
+                self.proc.waitForFinished(2000)
+        else:
+            QTimer.singleShot(5000, self._force_kill)
+
+    def _force_kill(self):
+        if self.proc.state() != QProcess.NotRunning:
+            self._log("\n[manager] No respondió a SIGTERM, forzando cierre.\n")
+            self.proc.kill()
+
+    def _on_finished(self, code: int, status):
+        self.health_timer.stop()
+        self.health_pending = False
+        if self.stopping:
+            self._set_state(STOPPED)
+            self.statusBar().showMessage("Servidor parado. VRAM liberada.", 4000)
+        else:
+            self._set_state(ERROR)
+            self._log(f"\n[manager] llama-server terminó (código {code}).\n")
+            if "out of memory" in self.log.toPlainText():
+                self._log("[manager] Falta VRAM. Prueba: bajar el contexto, poner GPU en Auto "
+                          "o cerrar programas que usen la GPU.\n")
+                self.statusBar().showMessage("Sin VRAM suficiente — baja el contexto o pon GPU en Auto.")
+            else:
+                self.statusBar().showMessage("llama-server se cerró inesperadamente — mira el log.")
+            self.log_section.set_open(True)
+        self.stopping = False
+        self.active_port = None
+        QTimer.singleShot(300, self._poll_vram)
+
+    def _on_proc_error(self, err):
+        if err == QProcess.FailedToStart:
+            self.health_timer.stop()
+            self._set_state(ERROR)
+            self._log(f"[manager] No se pudo lanzar: {self.proc.errorString()}\n")
+            self.log_section.set_open(True)
+
+    def _read_output(self):
+        text = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        self._log(text)
+
+    def _log(self, text: str):
+        bar = self.log.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        cur = self.log.textCursor()
+        cur.movePosition(QTextCursor.End)
+        cur.insertText(text)
+        if at_bottom:
+            bar.setValue(bar.maximum())
+
+    # -------------------------------------------------------------- salud
+    def _poll_health(self):
+        if self.health_pending or self.active_port is None:
+            return
+        self.health_pending = True
+        req = QNetworkRequest(QUrl(f"http://127.0.0.1:{self.active_port}/health"))
+        req.setTransferTimeout(900)
+        reply = self.net.get(req)
+        reply.finished.connect(lambda r=reply: self._on_health(r))
+
+    def _on_health(self, reply):
+        self.health_pending = False
+        code = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+        reply.deleteLater()
+        if self.proc.state() != QProcess.Running or self.stopping:
+            return
+        if code == 200 and self.state != READY:
+            self._set_state(READY)
+            self.statusBar().showMessage(
+                f"Modelo cargado — API en http://127.0.0.1:{self.active_port}/v1", 6000)
+
+    # --------------------------------------------------------------- VRAM
+    def _poll_vram(self):
+        if self.vram_proc.state() != QProcess.NotRunning:
+            return
+        self.vram_proc.start("nvidia-smi", ["--query-gpu=memory.used,memory.total",
+                                            "--format=csv,noheader,nounits"])
+
+    def _on_vram(self, *_):
+        out = bytes(self.vram_proc.readAllStandardOutput()).decode().strip().splitlines()
+        try:
+            used, total = (int(x) for x in out[0].split(","))
+        except (IndexError, ValueError):
+            self.vram_bar.setFormat("No disponible")
+            return
+        self.vram_bar.setMaximum(total)
+        self.vram_bar.setValue(used)
+        self.vram_bar.setFormat(f"{used / 1024:.1f} / {total / 1024:.1f} GB")
+
+    def _on_vram_error(self, err):
+        if err == QProcess.FailedToStart:
+            self.vram_timer.stop()
+            self.vram_bar.setFormat("nvidia-smi no encontrado")
+
+    # ---------------------------------------------------------- acciones
+    def _base_url(self) -> str:
+        return f"http://127.0.0.1:{self.active_port or self.port_spin.value()}"
+
+    def _open_web(self):
+        QDesktopServices.openUrl(QUrl(self._base_url()))
+
+    def _copy_api(self):
+        url = self._base_url() + "/v1"
+        QGuiApplication.clipboard().setText(url)
+        self.statusBar().showMessage(f"Copiado: {url}", 3000)
+
+    # ------------------------------------------------------------ estado
+    def _set_state(self, state: int):
+        self.state = state
+        text, color = STATE_INFO[state]
+        self.state_label.setText(f"● {text}")
+        self.state_label.setStyleSheet(f"color: {color};")
+        running = state in (LOADING, READY)
+        self.start_btn.setText("■ Parar" if running else "▶ Arrancar")
+        self.params_box.setEnabled(not running)
+        self.profile_combo.setEnabled(not running)
+        self.dl_btn.setEnabled(not running)
+        self.web_btn.setEnabled(state == READY)
+        self.api_btn.setEnabled(state == READY)
+
+    def _fail(self, msg: str):
+        self._set_state(ERROR)
+        QMessageBox.warning(self, "Nemotron Manager", msg)
+
+    # -------------------------------------------------- para el asistente
+    def server_ready(self) -> bool:
+        return self.state == READY
+
+    def api_url(self) -> str:
+        return self._base_url() + "/v1"
+
+    def reasoning_enabled(self) -> bool:
+        return self.reasoning_chk.isChecked()
+
+    # --------------------------------------------------------- descargas
+    def open_downloads(self):
+        if getattr(self, "dl_dialog", None) and self.dl_dialog.isVisible():
+            self.dl_dialog.raise_()
+            self.dl_dialog.activateWindow()
+            return
+        self._save_profile()
+        self.dl_dialog = DownloadsDialog(self.cfg, self.net, self)
+        self.dl_dialog.modelsChanged.connect(self._on_models_downloaded)
+        self.dl_dialog.modelsChanged.connect(self.assistant.refresh_voice_models)
+        self.dl_dialog.engineChanged.connect(
+            lambda: self.statusBar().showMessage("Motor llama.cpp listo.", 4000))
+        self.dl_dialog.show()
+
+    def _on_models_downloaded(self):
+        self._refresh_models()
+        prof = self.cfg["profiles"].get(self.current_profile, {})
+        current = prof.get("model", "")
+        if (not current or not os.path.isfile(current)) and self.model_combo.currentData():
+            self._save_profile()
+
+    def needs_setup(self) -> bool:
+        binary = server_binary(self.cfg)
+        return not (binary and os.path.isfile(binary)) or not find_models(self.cfg["models_dir"])
+
+    def bring_to_front(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, event):
+        if self.proc.state() != QProcess.NotRunning:
+            r = QMessageBox.question(
+                self, "Salir",
+                "El servidor está en marcha.\n¿Pararlo y salir?",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if r != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.stop_server(blocking=True)
+        self.assistant.shutdown()
+        self._save_profile()
+        event.accept()
+
+
+# ------------------------------------------------------------------ main
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName("Nemotron Manager")
+    app.setDesktopFileName(APP_ID)
+
+    # instancia única: si ya hay una abierta, la trae al frente y sale
+    sock = QLocalSocket()
+    sock.connectToServer(APP_ID)
+    if sock.waitForConnected(300):
+        sock.write(b"talk" if "--talk" in sys.argv else b"show")
+        sock.waitForBytesWritten(300)
+        return 0
+
+    QLocalServer.removeServer(APP_ID)
+    server = QLocalServer()
+    server.listen(APP_ID)
+
+    win = MainWindow()
+
+    def on_conn():
+        c = server.nextPendingConnection()
+        if not c:
+            return
+        c.waitForReadyRead(300)
+        msg = bytes(c.readAll())
+        c.deleteLater()
+        if msg == b"talk":
+            win.assistant.toggle_talk()          # sin traer la ventana al frente
+        else:
+            win.bring_to_front()
+
+    server.newConnection.connect(on_conn)
+    win.show()
+    if win.needs_setup():
+        QTimer.singleShot(300, win.open_downloads)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
