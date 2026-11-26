@@ -88,8 +88,14 @@ def find_tts_voices(cfg) -> list[Path]:
 
 
 # ============================================================ texto → voz
+TABLE_NOTICE = "Te dejo una tabla en el chat."
+EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+")
+
+
 def clean_for_speech(text: str) -> str:
     t = re.sub(r"```.*?```", " Te dejo el código en el chat. ", text, flags=re.S)
+    t = re.sub(r"(?m)^\s*\|.*\|\s*$", " ", t)                   # filas de tabla sueltas
+    t = EMOJI_RE.sub(" ", t).replace("|", " ")
     t = re.sub(r"`([^`]*)`", r"\1", t)
     t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", t)              # [texto](url)
     t = re.sub(r"https?://\S+", "", t)
@@ -107,6 +113,20 @@ class SentenceSplitter:
 
     def __init__(self):
         self.buf = ""
+        self.in_table = False
+
+    def _table(self, sentences: list[str]) -> list[str]:
+        """Las filas de una tabla Markdown se sustituyen por un único aviso."""
+        out = []
+        for s in sentences:
+            if s.startswith("|") or (self.in_table and s.endswith("|")):
+                if not self.in_table:
+                    out.append(TABLE_NOTICE)
+                self.in_table = True
+            else:
+                self.in_table = False
+                out.append(s)
+        return out
 
     def feed(self, piece: str) -> list[str]:
         self.buf += piece
@@ -125,12 +145,14 @@ class SentenceSplitter:
                     out.append(s)
                 start = m.end()
         self.buf = self.buf[start:]
-        return out
+        return self._table(out)
 
     def flush(self) -> list[str]:
         s = THINK_RE.sub("", self.buf).strip()
         self.buf = ""
-        return [s] if s else []
+        out = self._table([s] if s else [])
+        self.in_table = False
+        return out
 
 
 # ============================================================== grabación

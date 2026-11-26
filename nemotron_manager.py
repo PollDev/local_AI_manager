@@ -345,6 +345,13 @@ class MainWindow(QMainWindow):
             extra = shlex.split(self.extra_edit.text())
         except ValueError as e:
             return self._fail(f"Args extra mal formados: {e}")
+        if "--host" in [a.split("=")[0] for a in extra]:
+            if QMessageBox.question(
+                    self, "Nemotron Manager",
+                    "Los argumentos extra incluyen --host, que sustituye a 127.0.0.1.\n\n"
+                    "Si usas 0.0.0.0 u otra IP, la API quedará accesible desde la red "
+                    "sin contraseña. ¿Arrancar igualmente?") != QMessageBox.Yes:
+                return
 
         self._save_profile()
         args = ["-m", model]

@@ -5,22 +5,27 @@ Descargas de Nemotron Manager: motor llama.cpp (binarios oficiales) y modelos GG
   Vulkan o CPU. Se instala en ~/.local/share/nemotron-manager/llama.cpp/.
 - Modelos: repos GGUF de Hugging Face, guardados en la carpeta de modelos.
 - Descargas reanudables (.part + cabecera Range).
+- Integridad: SHA-256 cuando el origen lo publica (lfs.oid en Hugging Face,
+  digest en las releases de GitHub). Si el archivo remoto cambia entre sesiones,
+  el .part a medias se descarta en vez de mezclar dos versiones.
 """
 import json
 import os
 import re
 import shutil
+import tarfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (QObject, QProcess, QProcessEnvironment, Qt, QThread, QTimer,
+                            QUrl, Signal)
 from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (QComboBox, QDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
-from nm_common import (DL_DIR, ENGINE_DIR, USER_AGENT, expand, gpu_info,
-                       human_size, save_config)
+from nm_common import (DL_DIR, ENGINE_DIR, USER_AGENT, UnsafeArchive, expand, gpu_info,
+                       human_size, safe_extract, save_config, sha256_file)
 
 GITHUB_API = os.environ.get("NM_GITHUB_API", "https://api.github.com")
 HF_BASE = os.environ.get("NM_HF_BASE", "https://huggingface.co")
@@ -104,11 +109,57 @@ def free_space(path: Path) -> int:
     return shutil.disk_usage(p).free
 
 
+# ------------------------------------------------------------------ hilos
+# Patrón común: el hilo no tiene padre, deja el resultado en self.result y quien lo
+# usa se engancha a QThread.finished (se emite cuando el hilo ya ha terminado del todo),
+# así nunca se destruye un QThread vivo.
+class HashWorker(QThread):
+    """Calcula el SHA-256 de un archivo grande sin bloquear la interfaz."""
+
+    def __init__(self, path: Path):
+        super().__init__()
+        self.path = path
+        self.cancelled = False
+        self.result = None           # hex o None si se canceló / falló
+
+    def run(self):
+        try:
+            self.result = sha256_file(self.path, cancelled=lambda: self.cancelled)
+        except OSError:
+            self.result = None
+
+
+class ExtractWorker(QThread):
+    """Extrae los archivos del motor con validación de rutas (safe_extract)."""
+
+    def __init__(self, archives, dest: Path):
+        super().__init__()
+        self.archives, self.dest = list(archives), dest
+        self.result = "sin terminar"  # "" si todo bien; mensaje de error si no
+
+    def run(self):
+        for arc in self.archives:
+            try:
+                safe_extract(arc, self.dest)
+            except UnsafeArchive as e:
+                self.result = f"{arc.name}: archivo rechazado por seguridad ({e})"
+                return
+            except (OSError, tarfile.TarError) as e:
+                self.result = f"{arc.name}: {e}"
+                return
+        self.result = ""
+
+
+def _sidecar(part: Path) -> Path:
+    return part.with_name(part.name + ".sha256")
+
+
 # --------------------------------------------------------------- downloader
 class Downloader(QObject):
     """Descarga una lista de archivos en serie, reanudable."""
     progress = Signal(object, object, float)   # bytes hechos, total, velocidad B/s
     finished = Signal(bool, str)               # ok, mensaje
+    status = Signal(str)                       # mensajes intermedios (verificando…)
 
     def __init__(self, net, parent=None):
         super().__init__(parent)
@@ -117,13 +168,14 @@ class Downloader(QObject):
         self.fh = None
         self.queue = []
         self.cancelled = False
+        self.hasher = None
 
     @property
     def busy(self) -> bool:
-        return self.reply is not None or bool(self.queue)
+        return self.reply is not None or bool(self.queue) or self.hasher is not None
 
     def start(self, items):
-        """items: [(url, Path destino, tamaño_esperado o 0)]"""
+        """items: [(url, Path destino, tamaño_esperado o 0[, sha256 hex o ""])]"""
         self.queue = list(items)
         self.total = sum(i[2] for i in items)
         self.done_prev = 0
@@ -137,6 +189,8 @@ class Downloader(QObject):
         self.queue.clear()
         if self.reply:
             self.reply.abort()
+        if self.hasher:
+            self.hasher.cancelled = True
         self.finished.emit(False, "Cancelado")
 
     def _next(self):
@@ -145,8 +199,10 @@ class Downloader(QObject):
         if not self.queue:
             self.finished.emit(True, "")
             return
-        url, dest, size = self.queue.pop(0)
-        self.cur_url, self.cur_dest, self.cur_size = url, dest, size
+        item = self.queue.pop(0)
+        url, dest, size = item[:3]
+        expected = (item[3] if len(item) > 3 else "") or ""
+        self.cur_url, self.cur_dest, self.cur_size, self.cur_sha = url, dest, size, expected.lower()
         dest.parent.mkdir(parents=True, exist_ok=True)
 
         if dest.exists() and (size == 0 or dest.stat().st_size == size):
@@ -155,6 +211,16 @@ class Downloader(QObject):
             return
 
         self.part = dest.with_name(dest.name + ".part")
+        side = _sidecar(self.part)
+        if self.part.exists():
+            # el .part se empezó con otra versión del archivo remoto: no mezclar
+            prev = side.read_text().strip() if side.exists() else ""
+            if prev != self.cur_sha:
+                self.part.unlink()
+        if self.cur_sha:
+            side.write_text(self.cur_sha)
+        else:
+            side.unlink(missing_ok=True)
         self.offset = self.part.stat().st_size if self.part.exists() else 0
         if size and self.offset > size:
             self.part.unlink()
@@ -225,6 +291,33 @@ class Downloader(QObject):
         self._finish_file()
 
     def _finish_file(self):
+        if not self.cur_sha:
+            return self._commit_file()
+        self.status.emit(f"Verificando {self.cur_dest.name} (SHA-256)…")
+        self.hasher = HashWorker(self.part)
+
+        def done():
+            digest = self.hasher.result
+            self.hasher = None
+            if self.cancelled:
+                return
+            if digest is None:
+                self.queue.clear()
+                return self.finished.emit(False, f"{self.cur_dest.name}: no se pudo verificar")
+            if digest != self.cur_sha:
+                self.part.unlink(missing_ok=True)
+                _sidecar(self.part).unlink(missing_ok=True)
+                self.queue.clear()
+                return self.finished.emit(
+                    False, f"{self.cur_dest.name}: el SHA-256 no coincide (archivo corrupto). "
+                           "Se ha borrado; vuelve a descargarlo.")
+            self._commit_file()
+
+        self.hasher.finished.connect(done)
+        self.hasher.start()
+
+    def _commit_file(self):
+        _sidecar(self.part).unlink(missing_ok=True)
         self.part.replace(self.cur_dest)
         self.done_prev += self.cur_dest.stat().st_size
         self.offset = 0
@@ -233,6 +326,24 @@ class Downloader(QObject):
 
 
 # ------------------------------------------------------- selección de motor
+def _gh_digest(asset: dict) -> str:
+    """GitHub publica 'digest': 'sha256:<hex>' en los assets de las releases."""
+    d = asset.get("digest") or ""
+    return d.split(":", 1)[1] if d.startswith("sha256:") else ""
+
+
+def _hf_files(data) -> list[tuple[str, int, str]]:
+    """[(ruta, tamaño, sha256)] de la respuesta de /api/models/<repo>/tree.
+    El SHA-256 solo existe para archivos LFS (los grandes); los pequeños llevan ""."""
+    out = []
+    for f in data:
+        if f.get("type") != "file":
+            continue
+        lfs = f.get("lfs") or {}
+        out.append((f["path"], int(lfs.get("size") or f.get("size") or 0), lfs.get("oid") or ""))
+    return out
+
+
 def resolve_variant(choice: str, gpu: dict | None) -> str:
     if choice != "auto":
         return choice
@@ -292,8 +403,10 @@ class DownloadsDialog(QDialog):
         self.dl = Downloader(net, self)
         self.dl.progress.connect(self._on_progress)
         self.dl.finished.connect(self._on_dl_finished)
+        self.dl.status.connect(self._say)
+        self.extractor = None
         self.on_dl_ok = None
-        self.remote = {}          # clave -> [(path, size)] o None si falló
+        self.remote = {}          # clave -> [(path, size, sha256)] o None si falló
         self.fetching = set()
         self._build_ui()
         self._refresh_engine()
@@ -327,6 +440,10 @@ class DownloadsDialog(QDialog):
             self.variant_combo.addItem(v, k)
         row.addWidget(self.variant_combo)
         row.addStretch()
+        self.prev_btn = QPushButton("Usar anterior")
+        self.prev_btn.setToolTip("Volver a la versión de llama.cpp instalada antes")
+        self.prev_btn.clicked.connect(self.use_previous_engine)
+        row.addWidget(self.prev_btn)
         self.engine_btn = QPushButton()
         self.engine_btn.clicked.connect(self.install_engine)
         row.addWidget(self.engine_btn)
@@ -387,6 +504,7 @@ class DownloadsDialog(QDialog):
 
     def _set_busy(self, busy: bool):
         self.engine_btn.setEnabled(not busy)
+        self.prev_btn.setEnabled(not busy)
         self.variant_combo.setEnabled(not busy)
         self.models_grid_host.setEnabled(not busy)
         self.voice_grid_host.setEnabled(not busy)
@@ -411,6 +529,11 @@ class DownloadsDialog(QDialog):
             self.engine_btn.setText("Instalar")
         if manual:
             txt += f"<br><i>Ahora se usa un llama-server manual: {manual}</i>"
+        prev = self.cfg.get("engine_prev", {})
+        has_prev = bool(prev.get("path") and Path(prev["path"]).is_file())
+        if has_prev:
+            txt += f"<br><small>Anterior disponible: {prev.get('tag', '?')}</small>"
+        self.prev_btn.setVisible(has_prev)
         self.engine_label.setText(txt)
 
     def install_engine(self):
@@ -430,7 +553,8 @@ class DownloadsDialog(QDialog):
             return self._say(f"Ninguna release reciente de llama.cpp trae binarios "
                              f"{VARIANTS[variant]} para Linux. Prueba otra variante.",
                              error=True)
-        items = [(a["browser_download_url"], DL_DIR / a["name"], a["size"]) for a in assets]
+        items = [(a["browser_download_url"], DL_DIR / a["name"], a["size"], _gh_digest(a))
+                 for a in assets]
         need = sum(a["size"] for a in assets) * 3     # archivo + extraído, con margen
         if free_space(DL_DIR) < need:
             self._set_busy(False)
@@ -442,42 +566,36 @@ class DownloadsDialog(QDialog):
 
     def _extract_engine(self, tag, variant, archives):
         target = ENGINE_DIR / f"{tag}-{variant}"
+        n = 2
+        while target.exists():                    # reinstalar la misma versión: no pisar la que funciona
+            target = ENGINE_DIR / f"{tag}-{variant}-{n}"
+            n += 1
         tmp = target.with_name(target.name + ".tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True)
         self._say("Extrayendo…")
         self.bar.setRange(0, 0)
-        queue = list(archives)
+        self.extractor = ExtractWorker(archives, tmp)
 
-        def next_archive():
-            if not queue:
-                self.bar.setRange(0, 100)
-                return self._finish_engine(tag, variant, tmp, target, archives)
-            arc = queue.pop(0)
-            p = QProcess(self)
+        def done():
+            err = self.extractor.result
+            self.extractor = None
+            self.bar.setRange(0, 100)
+            if err:
+                self._set_busy(False)
+                shutil.rmtree(tmp, ignore_errors=True)
+                return self._say(f"Error extrayendo {err}", error=True)
+            self._finish_engine(tag, variant, tmp, target, archives)
 
-            def done(code, _st):
-                out = bytes(p.readAll()).decode("utf-8", "replace")
-                p.deleteLater()
-                if code != 0:
-                    self.bar.setRange(0, 100)
-                    self._set_busy(False)
-                    shutil.rmtree(tmp, ignore_errors=True)
-                    return self._say(f"Error extrayendo {arc.name}: {out[-300:]}", error=True)
-                next_archive()
-
-            p.setProcessChannelMode(QProcess.MergedChannels)
-            p.finished.connect(done)
-            p.start("tar", ["-xzf", str(arc), "-C", str(tmp)])
-
-        next_archive()
+        self.extractor.finished.connect(done)
+        self.extractor.start()
 
     def _finish_engine(self, tag, variant, tmp, target, archives):
-        shutil.rmtree(target, ignore_errors=True)
         tmp.rename(target)
         servers = [p for p in target.rglob("llama-server") if p.is_file()]
         if not servers:
             self._set_busy(False)
+            shutil.rmtree(target, ignore_errors=True)
             return self._say("El paquete descargado no contiene llama-server.", error=True)
         server = servers[0]
         server.chmod(server.stat().st_mode | 0o111)
@@ -497,17 +615,19 @@ class DownloadsDialog(QDialog):
             p.deleteLater()
             self._set_busy(False)
             if code != 0:
-                return self._say("llama-server no arranca en este sistema:\n"
+                shutil.rmtree(target, ignore_errors=True)   # la instalada sigue intacta
+                return self._say("llama-server no arranca en este sistema "
+                                 "(se mantiene el motor anterior):\n"
                                  f"{out[-400:]}", error=True)
-            old = self.cfg.get("engine", {}).get("path", "")
+            prev = self.cfg.get("engine", {})
+            if prev.get("path") and Path(prev["path"]).is_file():
+                self.cfg["engine_prev"] = prev
             self.cfg["engine"] = {"tag": tag, "variant": variant,
                                   "path": str(server), "lib_dirs": dirs}
             save_config(self.cfg)
             for a in archives:
                 a.unlink(missing_ok=True)
-            for d in ENGINE_DIR.iterdir():          # borrar versiones anteriores
-                if d != target and d.is_dir():
-                    shutil.rmtree(d, ignore_errors=True)
+            self._prune_engines()
             self._refresh_engine()
             version = out.splitlines()[0] if out else tag
             self._say(f"Motor instalado ✓  {version}")
@@ -516,6 +636,36 @@ class DownloadsDialog(QDialog):
         p.finished.connect(done)
         p.errorOccurred.connect(lambda e: e == QProcess.FailedToStart and done(127, None))
         p.start(str(server), ["--version"])
+
+    @staticmethod
+    def _engine_root(eng: dict) -> Path | None:
+        """Carpeta de primer nivel dentro de ENGINE_DIR que contiene ese motor."""
+        try:
+            return ENGINE_DIR / Path(eng["path"]).relative_to(ENGINE_DIR).parts[0]
+        except (KeyError, ValueError, IndexError):
+            return None
+
+    def _prune_engines(self):
+        """Conserva el motor activo y el anterior; borra el resto."""
+        keep = {self._engine_root(self.cfg.get(k, {})) for k in ("engine", "engine_prev")}
+        for d in ENGINE_DIR.iterdir():
+            if d.is_dir() and d not in keep:
+                shutil.rmtree(d, ignore_errors=True)
+
+    def use_previous_engine(self):
+        prev = self.cfg.get("engine_prev", {})
+        if not (prev.get("path") and Path(prev["path"]).is_file()):
+            return
+        r = QMessageBox.question(self, "Motor anterior",
+                                 f"¿Volver a llama.cpp {prev.get('tag', '?')}?\n\n"
+                                 "Si el servidor está en marcha, páralo y vuelve a arrancarlo.")
+        if r != QMessageBox.Yes:
+            return
+        self.cfg["engine"], self.cfg["engine_prev"] = prev, self.cfg.get("engine", {})
+        save_config(self.cfg)
+        self._refresh_engine()
+        self._say(f"Motor activo: {prev.get('tag', '?')}")
+        self.engineChanged.emit()
 
     # ------------------------------------------------------------- modelos
     def _entries(self):
@@ -544,7 +694,7 @@ class DownloadsDialog(QDialog):
 
     def _matching(self, entry, files):
         rx = re.compile(entry["pattern"], re.IGNORECASE)
-        return [(p, s) for p, s in files if rx.search(p) and "mmproj" not in p.lower()]
+        return [f for f in files if rx.search(f[0]) and "mmproj" not in f[0].lower()]
 
     def _model_state(self, entry):
         """(estado, archivos_remotos, tamaño_total)."""
@@ -552,11 +702,11 @@ class DownloadsDialog(QDialog):
         remote = self.remote.get(self._key(entry))
         if remote:
             files = self._matching(entry, remote)
-            total = sum(s for _, s in files)
+            total = sum(f[1] for f in files)
             if not files:
                 return "missing", [], 0
-            have = [local / Path(p).name for p, _ in files]
-            if all(h.exists() and h.stat().st_size == s for h, (_, s) in zip(have, files)):
+            have = [local / Path(f[0]).name for f in files]
+            if all(h.exists() and h.stat().st_size == f[1] for h, f in zip(have, files)):
                 return "done", files, total
             parts = [h.with_name(h.name + ".part") for h in have]
             if any(p.exists() for p in parts) or any(h.exists() for h in have):
@@ -623,19 +773,18 @@ class DownloadsDialog(QDialog):
             if err or not isinstance(data, list):
                 self.remote[key] = None
             else:
-                self.remote[key] = [(f["path"], int(f.get("size", 0)))
-                                    for f in data if f.get("type") == "file"]
+                self.remote[key] = _hf_files(data)
             self._rebuild_models()
         path = f"/{sub}" if sub else ""
         get_json(self.net, f"{HF_BASE}/api/models/{repo}/tree/main{path}?recursive=true", cb)
 
     def download_model(self, entry, files):
         local = self._local_dir(entry)
-        items = [(f"{HF_BASE}/{entry['repo']}/resolve/main/{p}", local / Path(p).name, s)
-                 for p, s in files]
+        items = [(f"{HF_BASE}/{entry['repo']}/resolve/main/{p}", local / Path(p).name, s, h)
+                 for p, s, h in files]
         pending = sum(s - (d.with_name(d.name + ".part").stat().st_size
                            if d.with_name(d.name + ".part").exists() else 0)
-                      for _, d, s in items if not d.exists())
+                      for _, d, s, _h in items if not d.exists())
         if free_space(local) < pending + 512 * 1024 ** 2:
             return self._say(f"No hay espacio suficiente: faltan {human_size(pending)}.",
                              error=True)
@@ -659,7 +808,7 @@ class DownloadsDialog(QDialog):
             return
         rx = re.compile(entry["pattern"], re.IGNORECASE)
         for p in list(local.glob("*")):
-            if rx.search(p.name.removesuffix(".part")):
+            if rx.search(p.name.removesuffix(".sha256").removesuffix(".part")):
                 p.unlink(missing_ok=True)
         if local.is_dir() and not any(local.iterdir()):
             local.rmdir()
@@ -709,6 +858,10 @@ class DownloadsDialog(QDialog):
             self.dl.cancel()
 
     def closeEvent(self, event):
+        if self.extractor is not None:
+            QMessageBox.information(self, "Descargas", "Espera a que termine la instalación del motor.")
+            event.ignore()
+            return
         if self.dl.busy:
             r = QMessageBox.question(self, "Descarga en curso",
                                      "Hay una descarga en curso. ¿Cancelarla y cerrar?\n"
@@ -717,4 +870,6 @@ class DownloadsDialog(QDialog):
                 event.ignore()
                 return
             self.dl.cancel()
+            if self.dl.hasher is not None:
+                self.dl.hasher.wait()
         event.accept()

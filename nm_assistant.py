@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGroupBox,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox,
                                QProgressBar, QPushButton, QSplitter, QTableWidget,
@@ -24,7 +24,7 @@ from nm_common import (MAX_CONTEXT_CHARS, ensure_context_file, load_user_context
 from nm_voice import (Recorder, audio_check, SentenceSplitter, Speaker, SttWorker, find_stt_models,
                       find_tts_voices, voice_deps_missing)
 from nm_filetools import (TOOLS_SCHEMA, FileTools, apply_plan, diff_stats, load_undo,
-                          short, undo_last, unified_diff)
+                          precheck_plan, short, undo_last, unified_diff)
 
 MAX_STEPS = 20
 TOOLS_CHARS = len(json.dumps(TOOLS_SCHEMA))
@@ -40,6 +40,21 @@ MODO VOZ: el usuario te habla por micrófono y tu respuesta se leerá en voz alt
 - No leas rutas completas: di solo el nombre del archivo o carpeta.
 - Si propones cambios, di cuántos y de qué tipo, y que los revise en el plan.
 - La transcripción puede tener errores: si algo no tiene sentido, pregunta."""
+
+
+SPEAK_MODES = {"never": "No leer", "voice": "Leer al hablar", "always": "Leer siempre"}
+
+
+def speak_mode(vcfg: dict) -> str:
+    """Modo de lectura en voz alta. Migra el antiguo booleano 'speak'."""
+    mode = vcfg.get("speak_mode")
+    if mode in SPEAK_MODES:
+        return mode
+    return "voice" if vcfg.get("speak", True) else "never"
+
+
+def wants_speech(mode: str, voice: bool) -> bool:
+    return mode == "always" or (mode == "voice" and voice)
 
 
 def system_prompt(roots: list[str], voice: bool = False) -> str:
@@ -323,8 +338,27 @@ class AgentWorker(QThread):
         except Exception as e:              # noqa: BLE001 — mostrar cualquier fallo
             self.event.emit("error", f"{type(e).__name__}: {e}")
         finally:
+            repair_history(self.messages)
             if self.parent() is not None:
                 self.parent()._ctx_scale = self.scale   # recordar la calibración
+
+
+def repair_history(messages: list):
+    """Si una llamada a herramientas se quedó sin respuesta (error o parada a mitad),
+    añade respuestas 'tool' de error para que el historial siga siendo válido."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.get("role") != "assistant":
+            continue
+        if not m.get("tool_calls"):
+            return
+        answered = {x.get("tool_call_id") for x in messages[i + 1:] if x.get("role") == "tool"}
+        for c in m["tool_calls"]:
+            if c.get("id", "") not in answered:
+                messages.append({"role": "tool", "tool_call_id": c.get("id", ""),
+                                 "name": c.get("function", {}).get("name", ""),
+                                 "content": json.dumps({"error": "No se llegó a ejecutar."})})
+        return
 
 
 # ================================================================== tab
@@ -527,9 +561,13 @@ class AssistantTab(QWidget):
         self.level_bar = QProgressBar(textVisible=False, maximum=100)
         self.level_bar.setFixedWidth(60)
         self.level_bar.setFixedHeight(10)
-        self.speak_chk = QCheckBox("Leer respuestas")
-        self.speak_chk.setChecked(vcfg.get("speak", True))
-        self.speak_chk.toggled.connect(self._voice_cfg_changed)
+        self.speak_combo = QComboBox(toolTip="Cuándo leer en voz alta las respuestas:\n"
+                                     "· Leer al hablar: solo si le has hablado por micrófono\n"
+                                     "· Leer siempre: también cuando escribes")
+        for k, v in SPEAK_MODES.items():
+            self.speak_combo.addItem(v, k)
+        self.speak_combo.setCurrentIndex(max(0, self.speak_combo.findData(speak_mode(vcfg))))
+        self.speak_combo.currentIndexChanged.connect(self._voice_cfg_changed)
         self.stt_combo = QComboBox(toolTip="Modelo de transcripción")
         self.tts_combo = QComboBox(toolTip="Voz")
         self.stt_combo.currentIndexChanged.connect(self._voice_cfg_changed)
@@ -539,7 +577,7 @@ class AssistantTab(QWidget):
         self.shut_btn.setEnabled(False)
         self.voice_status = QLabel("")
         self.voice_status.setStyleSheet("color:#888")
-        for w in (self.talk_btn, self.level_bar, self.speak_chk, self.stt_combo,
+        for w in (self.talk_btn, self.level_bar, self.speak_combo, self.stt_combo,
                   self.tts_combo, self.shut_btn):
             row.addWidget(w)
         row.addWidget(self.voice_status, 1)
@@ -580,7 +618,9 @@ class AssistantTab(QWidget):
 
     def _voice_cfg_changed(self, *_):
         vcfg = self.cfg["voice"]
-        vcfg.update(speak=self.speak_chk.isChecked(),
+        mode = self.speak_combo.currentData() or "voice"
+        vcfg.pop("speak", None)
+        vcfg.update(speak_mode=mode,
                     stt=self.stt_combo.currentData() or "",
                     tts=self.tts_combo.currentData() or "")
         save_config(self.cfg)
@@ -715,7 +755,13 @@ class AssistantTab(QWidget):
         self._chat("user", ("🎤 " if voice else "") + text)
         self.input.clear()
 
-        speak = voice and self.speak_chk.isChecked() and self._ensure_speaker() is not None
+        self.stop_speaking()                     # un mensaje nuevo corta la lectura anterior
+        speak = False
+        if wants_speech(speak_mode(self.cfg["voice"]), voice):
+            speak = self._ensure_speaker() is not None
+            if not speak:
+                self._set_voice_status("Para leer respuestas hace falta piper-tts, una voz "
+                                       "(Descargas → Voz) y audio disponible")
         self.worker = AgentWorker(self.win.api_url() + "/chat/completions",
                                   self.messages, self.tools,
                                   self.win.reasoning_enabled() and not voice, self,
@@ -822,27 +868,46 @@ class AssistantTab(QWidget):
         active = [e for e in self.tools.plan if e["enabled"]]
         if not active:
             return
+        roots = self._enabled_roots()
+        bad = precheck_plan(self.tools.plan, roots)
         n_trash = sum(e["op"] == "trash" for e in active)
         n_edit = sum(e["op"] == "edit" for e in active)
-        msg = f"¿Aplicar {len(active)} cambios?"
+        n_enc = sum(bool(e.get("encoding_change")) for e in active)
+        msg = f"¿Aplicar {len(active) - len(bad)} cambios?"
         if n_trash:
             msg += f"\n\n{n_trash} irán a la papelera (recuperables)."
         if n_edit:
             msg += f"\n{n_edit} archivos se modificarán (se guarda copia para deshacer)."
+        if n_enc:
+            msg += f"\n{n_enc} de ellos pasarán a guardarse en UTF-8."
+        if bad:
+            msg += (f"\n\n⚠ {len(bad)} cambios NO se aplicarán (fuera de las carpetas activas "
+                    "o dentro de algo que va a la papelera). Se detallan en el chat.")
         if QMessageBox.question(self, "Aplicar plan", msg) != QMessageBox.Yes:
             return
-        done, errors = apply_plan(self.tools.plan)
+        done, errors = apply_plan(self.tools.plan, roots)
         self._chat("info", f"Aplicados {len(done)} cambios." +
                    (" Puedes deshacerlos con «Deshacer último»." if done else ""))
         for err in errors:
             self._chat("error", err)
+        # las entradas desmarcadas se conservan; las marcadas se aplicaron o fallaron
+        kept = [e for e in self.tools.plan if not e["enabled"]]
+        self.tools.plan[:] = kept
         if self.messages:
             note = (f"(Nota del sistema: el usuario aplicó {len(done)} cambios del plan"
                     + (f", fallaron {len(errors)}" if errors else "")
-                    + ". Los archivos ya están en su nueva ubicación y el plan está vacío.)")
+                    + ". Los archivos aplicados ya están en su nueva ubicación. "
+                    + (f"Quedan {len(kept)} cambios desmarcados en el plan.)" if kept
+                       else "El plan está vacío.)"))
             self.messages.append({"role": "user", "content": note})
-        self.tools.plan.clear()
         self._refresh_plan()
+        failed = len(errors) - len(bad)          # fallos al ejecutar (no los ya avisados)
+        if done and failed > 0 and QMessageBox.question(
+                self, "Plan aplicado a medias",
+                f"Se aplicaron {len(done)} cambios pero fallaron {failed}.\n\n"
+                "¿Deshacer ahora los que sí se aplicaron para volver al estado anterior?"
+                ) == QMessageBox.Yes:
+            self._do_undo()
 
     def undo(self):
         batches = load_undo()
@@ -854,6 +919,9 @@ class AssistantTab(QWidget):
                 f"¿Deshacer el lote del {last['time']} ({len(last['ops'])} operaciones)?"
                 ) != QMessageBox.Yes:
             return
+        self._do_undo()
+
+    def _do_undo(self):
         n, errors = undo_last()
         self._chat("info", f"Deshechas {n} operaciones.")
         for err in errors:

@@ -1,9 +1,11 @@
 """Configuración, rutas y utilidades compartidas de Nemotron Manager."""
+import hashlib
 import json
 import os
 import re
 import socket
 import subprocess
+import tarfile
 from pathlib import Path
 
 APP_ID = "nemotron-manager"
@@ -168,3 +170,55 @@ def human_size(n: float) -> str:
             return f"{n:.1f} {unit}" if unit in ("GB", "MB") else f"{n:.0f} {unit}"
         n /= 1024
     return f"{n:.1f} GB"
+
+
+# ------------------------------------------------------ integridad / extracción
+def sha256_file(path: Path, chunk: int = 4 * 1024 * 1024, cancelled=lambda: False) -> str | None:
+    """SHA-256 de un archivo por bloques. None si se cancela."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(chunk):
+            if cancelled():
+                return None
+            h.update(block)
+    return h.hexdigest()
+
+
+class UnsafeArchive(Exception):
+    pass
+
+
+def _check_member(m: tarfile.TarInfo, dest: Path):
+    """Validación manual para Pythons sin tarfile.data_filter."""
+    name = Path(m.name)
+    if name.is_absolute() or ".." in name.parts:
+        raise UnsafeArchive(f"ruta no permitida: {m.name}")
+    if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+        raise UnsafeArchive(f"tipo de entrada no permitido: {m.name}")
+    target = Path(os.path.realpath(dest / name))
+    if dest != target and dest not in target.parents:
+        raise UnsafeArchive(f"sale de la carpeta: {m.name}")
+    if m.issym() or m.islnk():
+        link = Path(m.linkname)
+        base = (dest / name).parent if m.issym() else dest
+        real = Path(os.path.realpath(base / link))
+        if link.is_absolute() or (dest != real and dest not in real.parents):
+            raise UnsafeArchive(f"enlace que apunta fuera: {m.name} -> {m.linkname}")
+
+
+def safe_extract(archive: Path, dest: Path):
+    """Extrae un .tar(.gz) rechazando rutas absolutas, '..', enlaces que salen de
+    dest y archivos especiales. Lanza UnsafeArchive o tarfile.TarError."""
+    dest = Path(os.path.realpath(dest))
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "r:*") as tf:
+        if hasattr(tarfile, "data_filter"):          # Python 3.12 / 3.11.4 / 3.10.12+
+            try:
+                tf.extractall(dest, filter="data")
+            except tarfile.FilterError as e:
+                raise UnsafeArchive(str(e)) from None
+        else:
+            members = tf.getmembers()
+            for m in members:
+                _check_member(m, dest)
+            tf.extractall(dest, members)

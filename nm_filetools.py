@@ -67,6 +67,13 @@ def encode_text(text: str, encoding: str) -> bytes:
         return text.encode("utf-8")
 
 
+def _int(v, name: str) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise ToolError(f"{name} debe ser un número entero (recibido: {v!r}).") from None
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -85,6 +92,20 @@ def unified_diff(a: str, b: str, name: str, context=3) -> str:
     return "".join(difflib.unified_diff(a.splitlines(True), b.splitlines(True),
                                         fromfile=f"{name} (actual)",
                                         tofile=f"{name} (propuesto)", n=context))
+
+
+def within(p: Path, roots) -> bool:
+    return any(p == r or r in p.parents for r in roots)
+
+
+def real_dir(p: Path) -> bool:
+    """Carpeta de verdad (no un enlace a una carpeta)."""
+    return p.is_dir() and not p.is_symlink()
+
+
+def canonical(p: Path) -> Path:
+    """Padre canónico + nombre (sin seguir el último componente)."""
+    return Path(os.path.realpath(p.parent)) / p.name
 
 
 def atomic_write(p: Path, data: bytes):
@@ -106,19 +127,28 @@ class FileTools:
         self._next_id = 1
 
     # ------------------------------------------------------------ rutas
-    def resolve(self, path: str, must_exist=True) -> Path:
-        if not path:
-            raise ToolError("Ruta vacía.")
+    def resolve(self, path: str, must_exist=True, follow=True) -> Path:
+        """Ruta canónica dentro de las raíces.
+
+        follow=False canonicaliza solo la carpeta padre y conserva el último
+        componente: si es un enlace simbólico, se opera sobre el ENLACE y no sobre
+        su destino (renombrar, mover o mandar a la papelera un enlace)."""
+        if not isinstance(path, str) or not path:
+            raise ToolError("Ruta vacía o no válida.")
         p = Path(os.path.expanduser(path))
         if not p.is_absolute():
             if len(self.roots) == 1:
                 p = self.roots[0] / p
             else:
                 raise ToolError("Usa rutas absolutas (hay varias carpetas permitidas).")
-        p = Path(os.path.realpath(p))
-        if not any(p == r or r in p.parents for r in self.roots):
+        p = Path(os.path.abspath(p))
+        if follow or p.name in ("", ".", ".."):
+            p = Path(os.path.realpath(p))
+        else:
+            p = Path(os.path.realpath(p.parent)) / p.name
+        if not within(p, self.roots):
             raise ToolError(f"Fuera de las carpetas permitidas: {short(p)}")
-        if must_exist and not p.exists():
+        if must_exist and not os.path.lexists(p):
             raise ToolError(f"No existe: {short(p)}")
         return p
 
@@ -229,18 +259,20 @@ class FileTools:
         self._check_not_root(src)
         if src in self._planned_sources():
             raise ToolError(f"{short(src)} ya tiene un cambio en el plan.")
-        if dst.exists() or dst in self._planned_targets():
+        if os.path.lexists(dst) or dst in self._planned_targets():
             raise ToolError(f"Ya existe (o está planeado) un elemento en {short(dst)}")
         if not (dst.parent.is_dir() or dst.parent in self._planned_dirs()):
             raise ToolError(f"La carpeta destino no existe: {short(dst.parent)}. "
                             "Propón crearla antes con propose_mkdir.")
-        if src.is_dir() and (dst == src or src in dst.parents):
+        if real_dir(src) and (dst == src or src in dst.parents):
             raise ToolError("No se puede mover una carpeta dentro de sí misma.")
-        self.resolve(str(dst.parent), must_exist=False)   # dentro de las raíces
+        if not within(canonical(dst), self.roots):
+            raise ToolError(f"Fuera de las carpetas permitidas: {short(dst)}")
 
     def propose_rename(self, path: str, new_name: str):
-        src = self.resolve(path)
-        if not new_name or "/" in new_name or new_name in (".", ".."):
+        src = self.resolve(path, follow=False)
+        if not isinstance(new_name, str) or not new_name or "/" in new_name \
+                or "\0" in new_name or new_name in (".", ".."):
             raise ToolError("new_name debe ser solo un nombre, sin '/'.")
         dst = src.with_name(new_name)
         if dst == src:
@@ -250,7 +282,7 @@ class FileTools:
         return {"planned": True, "id": e["id"], "from": str(src), "to": str(dst)}
 
     def propose_move(self, path: str, dest_folder: str):
-        src = self.resolve(path)
+        src = self.resolve(path, follow=False)
         folder = self.resolve(dest_folder, must_exist=False)
         if not (folder.is_dir() or folder in self._planned_dirs()):
             raise ToolError(f"La carpeta destino no existe: {short(folder)}. "
@@ -272,7 +304,7 @@ class FileTools:
         return {"planned": True, "id": e["id"], "create": str(p)}
 
     def propose_trash(self, path: str):
-        src = self.resolve(path)
+        src = self.resolve(path, follow=False)
         self._check_not_root(src)
         if src in self._planned_sources():
             raise ToolError(f"{short(src)} ya tiene un cambio en el plan.")
@@ -285,7 +317,8 @@ class FileTools:
             raise ToolError(f"No es una carpeta: {short(d)}")
         pat = (pattern or "*").lower()
         return d, sorted(p for p in d.iterdir()
-                         if p.is_file() and not p.name.startswith(".")
+                         if (p.is_file() or p.is_symlink()) and not real_dir(p)
+                         and not p.name.startswith(".")
                          and fnmatch.fnmatch(p.name.lower(), pat))
 
     def propose_rename_pattern(self, folder: str, pattern: str, find: str, replace: str):
@@ -296,7 +329,10 @@ class FileTools:
             raise ToolError(f"Regex no válida: {e}")
         ok, errors = [], []
         for p in files:
-            new = rx.sub(replace, p.name)
+            try:
+                new = rx.sub(replace, p.name)
+            except (re.error, IndexError) as e:
+                raise ToolError(f"replace no válido para esa regex: {e}")
             if new == p.name:
                 continue
             try:
@@ -325,8 +361,8 @@ class FileTools:
         text, _ = read_text(p)
         lines = text.splitlines(keepends=True)
         total = len(lines)
-        s = max(1, int(start_line or 1))
-        e = min(total, int(end_line)) if end_line else total
+        s = max(1, _int(start_line or 1, "start_line"))
+        e = min(total, _int(end_line, "end_line")) if end_line else total
         if total and s > total:
             raise ToolError(f"El archivo solo tiene {total} líneas.")
         chunk = lines[s - 1:e]
@@ -376,13 +412,24 @@ class FileTools:
         before = entry["orig"] or ""
         a, r = diff_stats(before, entry["new"])
         diff = unified_diff(before, entry["new"], p.name, context=1)
-        return {"planned": True, "id": entry["id"], "path": str(p),
-                "lines_added": a, "lines_removed": r,
-                "diff": diff[:2000] + ("\n…" if len(diff) > 2000 else "")}
+        res = {"planned": True, "id": entry["id"], "path": str(p),
+               "lines_added": a, "lines_removed": r,
+               "diff": diff[:2000] + ("\n…" if len(diff) > 2000 else "")}
+        enc = entry.get("encoding", "utf-8")
+        try:
+            entry["new"].encode(enc)
+            entry.pop("encoding_change", None)
+        except UnicodeEncodeError:
+            entry["encoding_change"] = True
+            res["note"] = (f"El archivo está en {enc} y el texto nuevo tiene caracteres que no "
+                           "caben: al aplicar se guardará entero en UTF-8.")
+        return res
 
     def propose_edit(self, path: str, old_text: str, new_text: str):
         p = self.resolve(path)
         entry, base = self._edit_base(p)
+        if not isinstance(old_text, str) or not isinstance(new_text, str):
+            raise ToolError("old_text y new_text deben ser texto.")
         if not old_text:
             raise ToolError("old_text vacío. Para archivos nuevos usa propose_create_file.")
         n = base.count(old_text)
@@ -398,7 +445,9 @@ class FileTools:
         p = self.resolve(path)
         entry, base = self._edit_base(p)
         lines = base.splitlines(keepends=True)
-        s, e = int(start_line), int(end_line)
+        s, e = _int(start_line, "start_line"), _int(end_line, "end_line")
+        if not isinstance(new_text, str):
+            raise ToolError("new_text debe ser texto.")
         if not (1 <= s <= e <= len(lines)):
             raise ToolError(f"Rango no válido: el archivo tiene {len(lines)} líneas.")
         if new_text and not new_text.endswith("\n") and lines[e - 1].endswith("\n"):
@@ -409,8 +458,10 @@ class FileTools:
         return res
 
     def propose_create_file(self, path: str, content: str):
+        if not isinstance(content, str):
+            raise ToolError("content debe ser texto.")
         p = self.resolve(path, must_exist=False)
-        if p.exists() or p in self._planned_targets():
+        if os.path.lexists(p) or p in self._planned_targets():
             raise ToolError(f"Ya existe {short(p)}. Para modificarlo usa propose_edit.")
         if not (p.parent.is_dir() or p.parent in self._planned_dirs()):
             raise ToolError(f"La carpeta no existe: {short(p.parent)}. Propón crearla con propose_mkdir.")
@@ -431,7 +482,7 @@ class FileTools:
     def remove_from_plan(self, id: int):
         with self.lock:
             before = len(self.plan)
-            self.plan = [e for e in self.plan if e["id"] != int(id)]
+            self.plan = [e for e in self.plan if e["id"] != _int(id, "id")]
             return {"removed": before != len(self.plan)}
 
     # ------------------------------------------------------- despachador
@@ -439,14 +490,18 @@ class FileTools:
         fn = TOOL_FUNCS.get(name)
         if fn is None:
             return {"error": f"Herramienta desconocida: {name}"}
+        if not isinstance(args, dict):
+            return {"error": "Los argumentos deben ser un objeto JSON."}
         try:
             return getattr(self, fn)(**args)
         except ToolError as e:
             return {"error": str(e)}
-        except TypeError as e:
+        except (TypeError, ValueError, re.error) as e:
             return {"error": f"Argumentos incorrectos: {e}"}
         except OSError as e:
             return {"error": f"Error del sistema: {e}"}
+        except Exception as e:          # noqa: BLE001 — una herramienta nunca tumba al agente
+            return {"error": f"Error interno en {name}: {type(e).__name__}: {e}"}
 
 
 TOOL_FUNCS = {
@@ -534,10 +589,13 @@ def trash_path(p: Path):
     info.mkdir(parents=True, exist_ok=True)
     if os.lstat(p).st_dev != os.stat(files).st_dev:
         # otra partición: que lo gestione gio (sin deshacer automático)
-        subprocess.run(["gio", "trash", str(p)], check=True, capture_output=True)
+        try:
+            subprocess.run(["gio", "trash", str(p)], check=True, capture_output=True)
+        except subprocess.CalledProcessError as e:
+            raise OSError(f"gio trash falló: {e.stderr.decode(errors='replace').strip()}")
         return None
     name, n = p.name, 1
-    while (files / name).exists() or (info / f"{name}.trashinfo").exists():
+    while os.path.lexists(files / name) or (info / f"{name}.trashinfo").exists():
         name = f"{p.stem}.{n}{p.suffix}"
         n += 1
     info_file = info / f"{name}.trashinfo"
@@ -554,15 +612,51 @@ def trash_path(p: Path):
 
 
 # ============================================================ aplicar/undo
-def apply_plan(entries: list[dict]):
-    """Ejecuta las entradas activas. Devuelve (hechas, errores). Registra el lote para deshacer."""
+def precheck_plan(entries: list[dict], roots) -> dict:
+    """Valida de nuevo el plan justo antes de aplicarlo.
+
+    Devuelve {id: motivo} con las entradas que NO deben ejecutarse:
+    - alguna ruta ha quedado fuera de las carpetas activas (se desmarcó una carpeta);
+    - el destino acabaría dentro de algo que también va a la papelera.
+    """
+    roots = [Path(os.path.realpath(r)) for r in roots]
     todo = [e for e in entries if e["enabled"]]
+    trashed = [Path(e["src"]) for e in todo if e["op"] == "trash"]
+    bad = {}
+    for e in todo:
+        paths = [Path(x) for x in (e.get("src"), e.get("dst")) if x]
+        out = next((p for p in paths if not within(canonical(p), roots)), None)
+        if out is not None:
+            bad[e["id"]] = f"{short(out)} ya no está en una carpeta permitida activa"
+            continue
+        if e["op"] in ("move", "mkdir", "create"):
+            dst = Path(e["dst"])
+            t = next((t for t in trashed if t in dst.parents), None)
+            if t is not None:
+                bad[e["id"]] = f"el destino está dentro de {short(t)}, que va a la papelera"
+        if e["op"] in ("move", "trash") and Path(e["src"]) in roots:
+            bad[e["id"]] = "no se puede modificar una carpeta raíz permitida"
+    return bad
+
+
+def apply_plan(entries: list[dict], roots=None):
+    """Ejecuta las entradas activas. Devuelve (hechas, errores). Registra el lote para deshacer.
+
+    Si se pasa roots, cada entrada se valida de nuevo contra las carpetas activas."""
+    todo = [e for e in entries if e["enabled"]]
+    errors = []
+    if roots is not None:
+        bad = precheck_plan(entries, roots)
+        for e in todo:
+            if e["id"] in bad:
+                errors.append(f"{e['op']} {short(e['src'] or e['dst'])}: {bad[e['id']]}")
+        todo = [e for e in todo if e["id"] not in bad]
     # primero carpetas (de menos a más profundas), luego movimientos, luego papelera
     order = (sorted((e for e in todo if e["op"] == "mkdir"), key=lambda e: len(e["dst"])) +
              [e for e in todo if e["op"] in ("create", "edit")] +
              [e for e in todo if e["op"] == "move"] +
              [e for e in todo if e["op"] == "trash"])
-    done_ops, errors = [], []
+    done_ops = []
     for e in order:
         try:
             if e["op"] == "mkdir":
@@ -570,9 +664,9 @@ def apply_plan(entries: list[dict]):
                 done_ops.append({"op": "mkdir", "path": e["dst"]})
             elif e["op"] == "move":
                 src, dst = Path(e["src"]), Path(e["dst"])
-                if not src.exists():
+                if not os.path.lexists(src):
                     raise OSError(f"ya no existe {short(src)}")
-                if dst.exists():
+                if os.path.lexists(dst):
                     raise OSError(f"ya existe {short(dst)}")
                 shutil.move(str(src), str(dst))
                 done_ops.append({"op": "move", "src": e["src"], "dst": e["dst"]})
@@ -598,6 +692,8 @@ def apply_plan(entries: list[dict]):
                 done_ops.append({"op": "edit", "path": e["src"], "backup": str(backup),
                                  "sha": sha(data)})
             elif e["op"] == "trash":
+                if not os.path.lexists(e["src"]):
+                    raise OSError(f"ya no existe {short(e['src'])}")
                 res = trash_path(Path(e["src"]))
                 done_ops.append({"op": "trash", "src": e["src"],
                                  "trashed": str(res[0]) if res else None,
@@ -637,8 +733,10 @@ def undo_last():
     for op in reversed(batch["ops"]):
         try:
             if op["op"] == "move":
-                if Path(op["src"]).exists():
+                if os.path.lexists(op["src"]):
                     raise OSError(f"el origen {short(op['src'])} vuelve a existir")
+                if not os.path.lexists(op["dst"]):
+                    raise OSError(f"{short(op['dst'])} ya no está ahí")
                 shutil.move(op["dst"], op["src"])
             elif op["op"] == "mkdir":
                 Path(op["path"]).rmdir()          # solo si quedó vacía
@@ -657,8 +755,10 @@ def undo_last():
             elif op["op"] == "trash":
                 if not op.get("trashed"):
                     raise OSError("se envió con gio (otra partición): recupéralo desde la papelera")
-                if Path(op["src"]).exists():
+                if os.path.lexists(op["src"]):
                     raise OSError(f"{short(op['src'])} ya existe")
+                if not os.path.lexists(op["trashed"]):
+                    raise OSError("ya no está en la papelera (¿se vació o se restauró?)")
                 os.rename(op["trashed"], op["src"])
                 Path(op["info"]).unlink(missing_ok=True)
             n += 1
