@@ -93,7 +93,7 @@ EOF
 [[ -f "$DESKTOP" ]] || { echo "  ✗ No se pudo crear $DESKTOP"; exit 1; }
 
 echo "→ Comprobando que la app importa bien…"
-if ! QT_QPA_PLATFORM=offscreen "$PY" -c "import sys; sys.path.insert(0, '$APP_DIR'); import nm_common, nm_filetools" ; then
+if ! QT_QPA_PLATFORM=offscreen "$PY" -c "import sys; sys.path.insert(0, '$APP_DIR'); import nm_common, nm_filetools, nm_sources" ; then
     echo "  ✗ Algo ha fallado al importar la app. Revisa los mensajes de arriba."; exit 1
 fi
 

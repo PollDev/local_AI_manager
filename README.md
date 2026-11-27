@@ -1,6 +1,6 @@
 # Nemotron Manager
 
-Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje **NVIDIA Nemotron** ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar).
+Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (pensada para **NVIDIA Nemotron**, compatible con **Qwen** y cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar).
 
 Internet solo hace falta para la instalación y para descargar el motor y los modelos. Después todo funciona sin conexión.
 
@@ -15,7 +15,7 @@ Internet solo hace falta para la instalación y para descargar el motor y los mo
 5. [Uso](#uso)
 6. [Rutas y archivos](#rutas-y-archivos)
 7. [Decisiones de diseño](#decisiones-de-diseño)
-8. [Hardware y modelos](#hardware-y-modelos)
+8. [Hardware y modelos](#hardware-y-modelos) (y [muestreo por modelo](#muestreo-por-modelo))
 9. [Problemas encontrados y soluciones](#problemas-encontrados-y-soluciones)
 10. [Estado de las pruebas](#estado-de-las-pruebas)
 11. [Cambios](#cambios)
@@ -38,11 +38,13 @@ Tener un asistente de IA propio, privado y local que:
 ### Pestaña Servidor
 - Arranca y para `llama-server` (llama.cpp) como proceso hijo de la app: no queda nada en segundo plano al cerrarla.
 - Selección de modelo `.gguf` desde la carpeta de modelos (detecta modelos partidos e ignora `mmproj`).
-- **Perfiles** (Torre, Portátil…) con modelo, capas en GPU, contexto, puerto, razonamiento y argumentos extra. Se elige el perfil automáticamente por `hostname`.
+- **Perfiles** (Torre, Portátil…) con modelo, capas en GPU, contexto, puerto y razonamiento. Se elige el perfil automáticamente por `hostname`.
 - Capas en GPU con opción **Auto**: llama.cpp las ajusta según la VRAM libre.
 - Estado del servidor (Parado / Cargando / Listo / Error), consultando `/health`.
 - Monitor de **VRAM** con `nvidia-smi`.
 - Log plegable de `llama-server` y aviso específico cuando falta VRAM.
+- **Args extra por modelo**: cada modelo recuerda los suyos (p. ej. `--temp 0.15 --top-p 1` para Ministral, `--n-cpu-moe 30` para un MoE); al cambiar de modelo se cargan solos. Dejarlos vacíos los olvida.
+- Línea **Muestreo**: muestra los parámetros que enviará el asistente según el modelo elegido y el razonamiento (ver [Muestreo por modelo](#muestreo-por-modelo)).
 - Botones para abrir el chat web de llama.cpp y copiar la URL de la API.
 - **Instancia única**: si se abre otra vez, se trae al frente la ventana existente.
 - Aviso antes de arrancar si los argumentos extra incluyen `--host` (la API, que no tiene contraseña, quedaría accesible desde la red).
@@ -55,7 +57,14 @@ Tener un asistente de IA propio, privado y local que:
   - **Extracción segura** con `tarfile` (filtro `data`): se rechazan rutas absolutas, `..`, enlaces que salen de la carpeta y archivos especiales.
   - Comprueba que el binario arranca (`llama-server --version`) antes de darlo por instalado. Si no arranca, se borra lo nuevo y **el motor anterior sigue activo**.
   - **Se conserva la versión anterior** y el botón «Usar anterior» vuelve a ella. Reinstalar la misma versión no pisa la carpeta en uso.
-- **Modelos de texto**: catálogo de Nemotron con tamaño real (consultado en la API de Hugging Face) y recomendación según la VRAM de la GPU. Permite añadir cualquier repositorio GGUF de Hugging Face con un patrón de cuantización.
+- **Modelos de texto**: catálogo de Nemotron y Qwen con tamaño real (consultado en la API de la fuente) y recomendación según la VRAM de la GPU (solo entre los Nemotron).
+- **Fuentes**: Hugging Face y **ModelScope**. Si un modelo está en las dos, un desplegable por fila permite elegir de dónde bajarlo; la elección se recuerda.
+- **Procedencia** visible en cada fila: *oficial* (lo publica quien creó el modelo, p. ej. `Qwen/…` o `nvidia/…`), *llama.cpp* (`ggml-org`) o *comunidad* (unsloth, bartowski…). Botón ↗ para abrir la página del repositorio.
+- **Comparación entre fuentes**: si el mismo archivo tiene un SHA-256 distinto en Hugging Face y en ModelScope, se avisa antes de descargar (puede ser una actualización a medias o un archivo modificado).
+- **Añadir otro repo**: `usuario/repo` o su URL de Hugging Face / ModelScope (la URL decide la fuente). La app consulta el repo y muestra una **lista de sus cuantizaciones** con el tamaño y si caben en la GPU (Q4_K_M marcada de entrada; el `mmproj` no aparece). Si una fila se queda sin archivos, el botón **Elegir…** vuelve a abrir la lista. Si no lo publica el creador del modelo, se avisa.
+- **Desde URL…**: descarga un `.gguf` desde un enlace directo (por ejemplo, la web del creador). SHA-256 opcional; si no se da, se calcula al terminar para compararlo con el publicado. Aviso si la URL es `http://`.
+- **Importar archivo…**: copia a `~/models/importados/` un `.gguf` que ya tienes (USB, otro equipo), comprueba que estén todas las partes de un modelo partido y muestra su SHA-256.
+- **Cabecera GGUF**: todo `.gguf` descargado o importado se comprueba por su cabecera; una página de error o de inicio de sesión guardada como `.gguf` se rechaza.
 - **Modelos de voz**: Whisper (transcripción) y voces Piper en español de España.
 - Descargas **reanudables** (`.part` + cabecera `Range`), comprobación de espacio libre, barra de progreso con velocidad y botón de cancelar.
 - **Integridad SHA-256** cuando el origen la publica: `lfs.oid` en Hugging Face (los GGUF y demás archivos grandes) y `digest` en las releases de GitHub. Se verifica en un hilo aparte al terminar; si no coincide, se borra y se avisa.
@@ -82,6 +91,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Papelera recuperable** según la especificación freedesktop, así que los archivos se pueden restaurar desde Nemo. Si el archivo está en otra partición, se usa `gio trash`.
 - **Deshacer último**: revierte la última tanda (movimientos, carpetas creadas, papelera, ediciones y archivos creados). Guarda las 20 últimas. Antes de revertir cada operación se comprueba que nada haya cambiado después (hash de ediciones y archivos creados, existencia de origen y destino).
 - **Ediciones seguras**: se guarda una copia del original y se mantienen la codificación y los permisos (un `.sh` sigue siendo ejecutable). Si el archivo ha cambiado desde que se propuso la edición, no se sobrescribe. Si un archivo latin-1 va a pasar a UTF-8 porque el texto nuevo no cabe en latin-1, se avisa.
+- **Muestreo por modelo**: temperatura y demás parámetros según la familia (Nemotron, Qwen) y el modo, y `enable_thinking` explícito en cada petición.
 - **Contexto personal** (`contexto.md`) editable con el botón «Mi contexto…».
 - **Gestión del contexto del modelo**: recorta los resultados antiguos, olvida los turnos más viejos si hace falta y, si el servidor rechaza la petición por tamaño, recalibra su estimación y reintenta.
 - Respuestas en *streaming* (SSE), con vuelta automática al modo normal si el servidor no lo admite.
@@ -106,7 +116,8 @@ Tener un asistente de IA propio, privado y local que:
 nemotron_manager.py   Ventana principal, pestaña Servidor, instancia única, --talk
 nm_common.py          Config, rutas, perfiles, contexto.md, utilidades (GPU, tamaños,
                       SHA-256, extracción segura). Sin Qt.
-nm_downloads.py       Ventana Descargas: motor llama.cpp, modelos GGUF y modelos de voz
+nm_downloads.py       Ventana Descargas: motor llama.cpp, modelos GGUF, URL, importar y voz
+nm_sources.py         Fuentes (Hugging Face, ModelScope, URL), procedencia y hashes. Sin Qt.
 nm_assistant.py       Pestaña Asistente: chat, worker del modelo (tools + streaming), plan, voz
 nm_filetools.py       Herramientas de archivos, validación, aplicar plan, papelera, deshacer
 nm_voice.py           Grabación, Whisper, Piper, reproducción, troceado en frases
@@ -158,7 +169,7 @@ Si venías de la versión anterior (pip `--user`), el instalador indica cómo qu
 
 Después, la primera vez que se abre la app:
 1. **Descargas → Motor** → Instalar (Automático).
-2. **Descargas → Modelos** → descargar el modelo recomendado.
+2. **Descargas → Modelos** → descargar el modelo recomendado (o uno de Qwen, ver [Hardware y modelos](#hardware-y-modelos)).
 3. (Opcional) **Descargas → Voz** → Whisper small y Piper davefx.
 4. **Servidor → ▶ Arrancar**.
 
@@ -179,7 +190,7 @@ Atajo global en Cinnamon (*Teclado → Atajos → Atajos personalizados*):
 
 | Ruta | Contenido |
 |---|---|
-| `~/.config/nemotron-manager/config.json` | Configuración, perfiles, carpetas permitidas, voz, motor activo y anterior |
+| `~/.config/nemotron-manager/config.json` | Configuración, perfiles, args extra de cada modelo (`model_args`), carpetas permitidas, voz, motor activo y anterior |
 | `~/.config/nemotron-manager/contexto.md` | Contexto personal para el asistente |
 | `~/.local/bin/nemotron-manager` | Lanzador (usa el Python del entorno virtual) |
 | `~/.local/share/nemotron-manager/app/` | Código instalado |
@@ -189,6 +200,7 @@ Atajo global en Cinnamon (*Teclado → Atajos → Atajos personalizados*):
 | `~/.local/share/nemotron-manager/backups/` | Copias de archivos editados |
 | `~/.local/share/nemotron-manager/app.log` | Errores al arrancar desde el menú |
 | `~/models/` | Modelos GGUF (los `.part.sha256` guardan el hash esperado de una descarga a medias) |
+| `~/models/importados/` | Modelos copiados con «Importar archivo…» |
 | `~/models/voz/` | Modelos de Whisper y voces de Piper |
 
 Argumentos con los que se lanza `llama-server`:
@@ -209,7 +221,10 @@ Argumentos con los que se lanza `llama-server`:
 - **Lotes en lugar de uno a uno**: las herramientas de patrón hacen que los modelos pequeños sean más fiables en operaciones masivas.
 - **Totales calculados por las herramientas**: los modelos pequeños no cuentan bien listas largas.
 - **`-np 1`**: un solo usuario. Reduce mucho la caché de estado de los modelos híbridos Mamba.
-- **Voz en CPU**: la VRAM queda entera para Nemotron.
+- **Procedencia antes que comodidad**: el SHA-256 solo prueba que el archivo es el que publicó *ese* repositorio, no que el repositorio sea de fiar. Por eso se muestra quién publica cada modelo, se prefiere el GGUF del creador cuando existe, se comparan los hashes entre fuentes y se puede descargar desde la web del creador o importar un archivo propio.
+- **Sin el registro de Ollama como fuente**: sus capas son GGUF, pero Ollama empaqueta los modelos nuevos para su propio motor y no siempre cargan en llama.cpp.
+- **«Args extra» manda sobre el muestreo**: si pones `--temp`, `--top-p`, `--top-k`, `--min-p` o `--presence-penalty`, ese parámetro deja de enviarse en la petición (que tiene prioridad sobre el servidor) y se usa el tuyo.
+- **Voz en CPU**: la VRAM queda entera para el modelo de texto.
 - **Pulsar para hablar antes que manos libres**: más fiable, nunca se activa sola.
 - **Audio comprobado en un proceso aparte**: un fallo de Qt Multimedia no puede tumbar la app.
 - **Hilos sin padre con `QThread.finished`** para el hash y la extracción: nunca se destruye un hilo que sigue vivo.
@@ -226,7 +241,24 @@ Modelos:
 - **Nemotron 3 Nano 4B Q4_K_M** (~2,6 GB): para el portátil o para tenerlo abierto junto a Blender. Es menos fiable usando herramientas y editando.
 - **Nemotron 3 Nano 30B-A3B** (~23 GB): opción avanzada repartida entre VRAM y RAM con `--n-cpu-moe`.
 
+Modelos Qwen (catálogo desde la 1.3):
+- **Qwen3 4B / 8B Q4_K_M** (`Qwen/Qwen3-*-GGUF`): GGUF **oficiales de Qwen**, de la generación anterior. 4B para 6 GB, 8B para 8 GB. También en ModelScope.
+- **Qwen3.5 4B / 9B Q4_K_M** (`unsloth/Qwen3.5-*-GGUF`): Qwen no publica GGUF de la 3.5, así que son de la comunidad. 4B para el portátil, 9B para la torre. Necesitan un motor llama.cpp de 2026 (arquitectura `qwen35`): actualizar el motor antes.
+- **Qwen3.6 35B-A3B Q4_K_M** (`unsloth/Qwen3.6-35B-A3B-GGUF`, ~22 GB): MoE con 3B activos, repartido entre VRAM y RAM con `--n-cpu-moe`, igual que el Nemotron 30B-A3B. Con 32 GB de RAM va justo.
+- El `mmproj` (visión) se ignora al descargar: el asistente solo usa texto.
+
 Contexto: 16K funciona; se recomienda probar 32K si sobra VRAM (los modelos híbridos tienen poca caché KV).
+
+### Muestreo por modelo
+
+La familia se deduce del nombre del archivo (`qwen`, `nemotron`). Valores que envía el asistente:
+
+| Familia | Razonando | Sin razonar |
+|---|---|---|
+| Nemotron / otros | temp 0.6, top_p 0.95 | temp 0.6, top_p 0.95 |
+| Qwen | temp 0.6, top_p 0.95, top_k 20, min_p 0, presence 0 | temp 0.7, top_p 0.8, top_k 20, min_p 0, presence 1.5 |
+
+Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* marcada, la app envía `enable_thinking: true`. En modo voz nunca razona.
 
 ## Problemas encontrados y soluciones
 
@@ -254,13 +286,18 @@ Contexto: 16K funciona; se recomienda probar 32K si sobra VRAM (los modelos híb
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 42):**
+**Pruebas automáticas (`pytest`, 92):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
 - Motor de punta a punta con paquetes falsos: instalar, conservar el anterior, reinstalar la misma versión, versión que no arranca, volver a la anterior y paquete malicioso.
 - Agente: herramientas con argumentos rotos sin cortar la tarea; reparación del historial.
 - Voz: modos de lectura y migración del ajuste antiguo; limpieza y troceado de respuestas escritas (tablas, emojis, código, `<think>`); lectura de punta a punta contra un servidor SSE simulado.
+- Fuentes: procedencia, lectura de repos/URL, listados de Hugging Face y ModelScope, comparación de hashes, patrón Q4_K_M (sin `UD-`), cabecera GGUF.
+- Descargas desde Hugging Face y ModelScope simulados, aviso de hashes distintos entre fuentes, repo inexistente, añadir por URL, URL directa con y sin SHA-256, URL que devuelve HTML, importar (archivo no GGUF, modelo partido incompleto, duplicados).
+- Cuantizaciones: detección por nombre de archivo (Q4_0, UD-Q4_K_XL, IQ4_XS, MXFP4, partidos…), patrón que no mezcla `Q4_K_M` con `UD-Q4_K_M`, preselección según la VRAM, añadir eligiendo de la lista y «Elegir…» en una fila sin archivos.
+- Args extra por modelo: migración desde el perfil, cambio de modelo, recarga de la lista y borrado.
+- Muestreo: valores por familia y modo, «Args extra» que sustituyen valores, petición con `enable_thinking` explícito.
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
 
 ```bash
@@ -269,11 +306,29 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 ```
 
 **Pendiente en el equipo real:**
+- **ModelScope real**: el formato de su API se ha implementado según su documentación y clientes existentes y se ha probado contra un servidor simulado, pero no contra modelscope.cn. Comprobar que lista y descarga (y que los repos del catálogo existen allí: si no, la fila dice «No está en esta fuente»).
+- Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
 - Toda la parte de voz: grabación, reproducción, Whisper y Piper con modelos reales, latencia, atajo `--talk` en Cinnamon.
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
+
+### 1.3.2
+- «Añadir…» ya no pide un patrón: consulta el repo y deja elegir la cuantización de una lista (tamaño y si cabe en la GPU). Botón «Elegir…» en las filas sin archivos.
+- El patrón de las cuantizaciones añadidas a mano ya no confunde `Q4_K_M` con `UD-Q4_K_M`.
+
+### 1.3.1
+- «Args extra» se guarda con cada modelo y se carga al elegirlo. Los args que tuviera cada perfil pasan a su modelo la primera vez.
+
+### 1.3
+- Qwen en el catálogo: Qwen3 4B/8B (GGUF oficiales), Qwen3.5 4B/9B y Qwen3.6 35B-A3B.
+- Fuentes de descarga: Hugging Face y ModelScope, con desplegable por modelo; añadir repos por URL.
+- Procedencia visible (oficial / llama.cpp / comunidad) y aviso al añadir repos de terceros.
+- Aviso si el mismo archivo tiene SHA-256 distinto en dos fuentes.
+- «Desde URL…» (enlace directo, SHA-256 opcional o calculado) e «Importar archivo…».
+- Comprobación de la cabecera GGUF de todo lo descargado o importado.
+- Muestreo según el modelo y el modo, visible en la pestaña Servidor; los parámetros de «Args extra» mandan. `enable_thinking` explícito en cada petición.
 
 ### 1.2
 - Lectura en voz alta también de las respuestas escritas: desplegable *No leer / Leer al hablar / Leer siempre* (sustituye a la casilla «Leer respuestas»; el ajuste antiguo se migra solo).
@@ -300,6 +355,8 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 - [ ] Repositorio git, versionado y changelog.
 - [ ] Empaquetado (`.deb` o AppImage) y actualización desde la propia app.
 - [ ] Perfil "Ligero" (4B) para usar el asistente junto a Blender.
+- [ ] Verificar ModelScope real y, si hace falta, ajustar el formato de su API.
+- [ ] Firmas: comprobar los GGUF con la firma del creador cuando la publique (hoy solo SHA-256).
 - [ ] Más herramientas: renombrado por fecha EXIF o por metadatos, deduplicación por hash.
 - [ ] Desinstalador (`install.sh --uninstall`).
 

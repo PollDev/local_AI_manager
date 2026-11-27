@@ -23,8 +23,9 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nm_common import (APP_ID, engine_lib_dirs, expand, find_models,  # noqa: E402
-                       load_config, port_in_use, save_config, server_binary)
+from nm_common import (APP_ID, describe_sampling, engine_lib_dirs, expand,  # noqa: E402
+                       find_models, load_config, port_in_use, sampling_for, save_config,
+                       server_binary)
 from nm_assistant import AssistantTab  # noqa: E402
 from nm_downloads import DownloadsDialog  # noqa: E402
 
@@ -74,6 +75,7 @@ class MainWindow(QMainWindow):
         self.stopping = False
         self.health_pending = False
         self.current_profile = None
+        self._args_model = None       # modelo cuyos args muestra ahora «Args extra»
 
         # proceso llama-server
         self.proc = QProcess(self)
@@ -162,7 +164,19 @@ class MainWindow(QMainWindow):
         form.addRow("Puerto:", port_row)
 
         self.extra_edit = QLineEdit(placeholderText="p. ej. --n-cpu-moe 30 -fa on")
+        self.extra_edit.setToolTip("Se guardan con cada modelo: al cambiar de modelo se "
+                                   "cargan los suyos")
         form.addRow("Args extra:", self.extra_edit)
+        self.sampling_label = QLabel()
+        self.sampling_label.setToolTip(
+            "Valores que envía el asistente en cada petición, según el modelo y el "
+            "razonamiento.\nSi pones --temp, --top-p, --top-k, --min-p o "
+            "--presence-penalty en Args extra, se usa tu valor.")
+        form.addRow("Muestreo:", self.sampling_label)
+        self.model_combo.currentIndexChanged.connect(self._sync_model_args)
+        self.model_combo.currentIndexChanged.connect(self._update_sampling)
+        self.reasoning_chk.toggled.connect(self._update_sampling)
+        self.extra_edit.textChanged.connect(self._update_sampling)
         root.addWidget(self.params_box)
 
         # VRAM
@@ -272,10 +286,19 @@ class MainWindow(QMainWindow):
         self.ctx_spin.setValue(int(prof["ctx"]))
         self.port_spin.setValue(int(prof["port"]))
         self.reasoning_chk.setChecked(bool(prof["reasoning"]))
-        self.extra_edit.setText(prof["extra_args"])
+        # guardar lo que se mostraba y forzar a recargar los args del modelo del perfil
+        self._store_model_args()
+        self._args_model = None
+        # hasta la 1.3 los args iban en el perfil: pasan al modelo de ese perfil
+        margs = self.cfg.setdefault("model_args", {})
+        key = self._model_key(prof["model"])
+        if key and prof.get("extra_args") and key not in margs:
+            margs[key] = prof["extra_args"]
         idx = self.model_combo.findData(prof["model"])
         if idx >= 0:
             self.model_combo.setCurrentIndex(idx)
+        self._sync_model_args()
+        self._update_sampling()
 
     def _save_profile(self):
         if not self.current_profile:
@@ -289,6 +312,7 @@ class MainWindow(QMainWindow):
             reasoning=self.reasoning_chk.isChecked(),
             extra_args=self.extra_edit.text().strip(),
         )
+        self._store_model_args()
         self.cfg["last_profile"] = self.current_profile
         try:
             save_config(self.cfg)
@@ -305,6 +329,7 @@ class MainWindow(QMainWindow):
         keep = self.model_combo.currentData()
         if not keep and self.current_profile:
             keep = self.cfg["profiles"][self.current_profile].get("model")
+        self.model_combo.blockSignals(True)        # sin guardar args a medias
         self.model_combo.clear()
         root = Path(expand(self.cfg["models_dir"]))
         for p in find_models(self.cfg["models_dir"]):
@@ -319,6 +344,47 @@ class MainWindow(QMainWindow):
         idx = self.model_combo.findData(keep)
         if idx >= 0:
             self.model_combo.setCurrentIndex(idx)
+        self.model_combo.blockSignals(False)
+        self._sync_model_args()
+        self._update_sampling()
+
+    # ------------------------------------------------------- args por modelo
+    def _model_key(self, path) -> str:
+        """Clave del modelo en model_args: ruta relativa a la carpeta de modelos si está
+        dentro (sobrevive a cambiar la carpeta de sitio), absoluta si no."""
+        if not path:
+            return ""
+        p = Path(path)
+        try:
+            return str(p.relative_to(Path(expand(self.cfg["models_dir"]))))
+        except ValueError:
+            return str(p)
+
+    def _store_model_args(self):
+        """Guarda lo que hay en «Args extra» como args del modelo que se está mostrando."""
+        if self._args_model:
+            margs = self.cfg.setdefault("model_args", {})
+            text = self.extra_edit.text().strip()
+            if text:
+                margs[self._args_model] = text
+            else:
+                margs.pop(self._args_model, None)
+
+    def _sync_model_args(self, *_):
+        """Al cambiar de modelo: guarda los args del anterior y carga los del nuevo."""
+        key = self._model_key(self.model_combo.currentData())
+        if key == self._args_model:
+            return
+        changed = bool(self._args_model)
+        self._store_model_args()
+        self._args_model = key or None
+        if key:
+            self.extra_edit.setText(self.cfg.get("model_args", {}).get(key, ""))
+        if changed:
+            try:
+                save_config(self.cfg)
+            except OSError as e:
+                self.statusBar().showMessage(f"No se pudo guardar la config: {e}", 5000)
 
     # ------------------------------------------------------------ servidor
     def _toggle_server(self):
@@ -520,6 +586,20 @@ class MainWindow(QMainWindow):
 
     def reasoning_enabled(self) -> bool:
         return self.reasoning_chk.isChecked()
+
+    def _extra_args(self) -> list[str]:
+        try:
+            return shlex.split(self.extra_edit.text())
+        except ValueError:
+            return []
+
+    def sampling_params(self, reasoning: bool) -> dict:
+        return sampling_for(self.model_combo.currentData() or "", reasoning, self._extra_args())
+
+    def _update_sampling(self, *_):
+        self.sampling_label.setText("<small>" + describe_sampling(
+            self.model_combo.currentData() or "", self.reasoning_chk.isChecked(),
+            self._extra_args()) + "</small>")
 
     # --------------------------------------------------------- descargas
     def open_downloads(self):

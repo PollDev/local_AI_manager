@@ -149,12 +149,15 @@ class AgentWorker(QThread):
     sentence = Signal(str)          # frase completa para leer en voz alta
 
     def __init__(self, url: str, messages: list, tools: FileTools, reasoning: bool,
-                 parent=None, speak: bool = False):
+                 parent=None, speak: bool = False, sampling: dict | None = None):
         super().__init__(parent)
         self.url = url
         self.messages = messages
         self.tools = tools
         self.reasoning = reasoning
+        # parámetros de muestreo de la petición (nm_common.sampling_for)
+        self.sampling = dict(sampling) if sampling is not None else \
+            {"temperature": 0.6, "top_p": 0.95}
         self.speak = speak
         self.stop_flag = False
         self.stream = True
@@ -270,7 +273,7 @@ class AgentWorker(QThread):
             self._compact(hard=attempt > 0)
             sent_estimate = self._estimate_tokens()
             body = {"messages": self.messages, "tools": TOOLS_SCHEMA,
-                    "tool_choice": "auto", "temperature": 0.6, "top_p": 0.95,
+                    "tool_choice": "auto", **self.sampling,
                     "max_tokens": self.max_tokens, **body_extra}
             try:
                 return self._post(body)
@@ -301,7 +304,9 @@ class AgentWorker(QThread):
                 if self.stop_flag:
                     self.event.emit("info", "Detenido.")
                     return
-                extra = {} if self.reasoning else {"chat_template_kwargs": {"enable_thinking": False}}
+                # explícito en los dos sentidos: algunos modelos (Qwen3.5 pequeños) no
+                # razonan si no se pide, y otros razonan si no se desactiva
+                extra = {"chat_template_kwargs": {"enable_thinking": bool(self.reasoning)}}
                 msg = self._complete(extra)["choices"][0]["message"]
                 content = THINK_RE.sub("", msg.get("content") or "").strip()
                 calls = msg.get("tool_calls") or []
@@ -762,10 +767,10 @@ class AssistantTab(QWidget):
             if not speak:
                 self._set_voice_status("Para leer respuestas hace falta piper-tts, una voz "
                                        "(Descargas → Voz) y audio disponible")
+        reasoning = self.win.reasoning_enabled() and not voice
         self.worker = AgentWorker(self.win.api_url() + "/chat/completions",
-                                  self.messages, self.tools,
-                                  self.win.reasoning_enabled() and not voice, self,
-                                  speak=speak)
+                                  self.messages, self.tools, reasoning, self,
+                                  speak=speak, sampling=self.win.sampling_params(reasoning))
         if speak:
             self.worker.sentence.connect(self.speaker.say)
         self.worker.event.connect(self._chat)

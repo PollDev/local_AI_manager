@@ -2,10 +2,7 @@
 servidor HTTP local (SHA-256 correcto, corrupto y .part de otra versión)."""
 import hashlib
 from pathlib import Path
-import http.server
 import json
-import threading
-from functools import partial
 
 import pytest
 
@@ -56,35 +53,6 @@ def test_worker_con_herramienta_que_falla(qapp, sandbox, monkeypatch):
 
 
 # ------------------------------------------------------------- descargas
-@pytest.fixture
-def http_dir(tmp_path):
-    root = tmp_path / "srv"
-    root.mkdir()
-    handler = partial(RangeHandler, directory=str(root))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield root, f"http://127.0.0.1:{srv.server_address[1]}"
-    srv.shutdown()
-
-
-class RangeHandler(http.server.SimpleHTTPRequestHandler):
-    """SimpleHTTPRequestHandler con soporte mínimo de Range (bytes=N-)."""
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        rng = self.headers.get("Range")
-        path = self.translate_path(self.path)
-        if not rng:
-            return super().do_GET()
-        start = int(rng.split("=")[1].split("-")[0])
-        data = open(path, "rb").read()[start:]
-        self.send_response(206)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
 def run_download(items, tmp_path):
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtNetwork import QNetworkAccessManager
@@ -101,7 +69,7 @@ def run_download(items, tmp_path):
 
 def test_descarga_con_sha_correcto(qapp, http_dir, tmp_path):
     root, url = http_dir
-    data = b"modelo" * 200_000
+    data = b"GGUF" + b"modelo" * 200_000
     (root / "m.gguf").write_bytes(data)
     dest = tmp_path / "models" / "m.gguf"
     r = run_download([(f"{url}/m.gguf", dest, len(data), hashlib.sha256(data).hexdigest())],
@@ -123,7 +91,7 @@ def test_descarga_corrupta_se_rechaza(qapp, http_dir, tmp_path):
 
 def test_part_de_otra_version_se_descarta(qapp, http_dir, tmp_path):
     root, url = http_dir
-    new = b"N" * 100_000
+    new = b"GGUF" + b"N" * 100_000
     (root / "m.gguf").write_bytes(new)
     dest = tmp_path / "models" / "m.gguf"
     dest.parent.mkdir(parents=True)
@@ -136,7 +104,7 @@ def test_part_de_otra_version_se_descarta(qapp, http_dir, tmp_path):
 
 def test_reanudar_misma_version(qapp, http_dir, tmp_path):
     root, url = http_dir
-    data = bytes(range(256)) * 1000
+    data = b"GGUF" + bytes(range(256)) * 1000
     (root / "m.gguf").write_bytes(data)
     dest = tmp_path / "models" / "m.gguf"
     dest.parent.mkdir(parents=True)
@@ -184,9 +152,9 @@ def test_instalacion_motor(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(nm_downloads, "ENGINE_DIR", eng)
     monkeypatch.setattr(nm_downloads, "save_config", lambda cfg: None)
     monkeypatch.setattr(nm_downloads, "gpu_info", lambda: None)
+    monkeypatch.setattr(nm_downloads.DownloadsDialog, "_fetch_remote_all", lambda self: None)
     cfg = {"models_dir": str(tmp_path / "models"), "custom_models": []}
     dlg = nm_downloads.DownloadsDialog(cfg, QNetworkAccessManager())
-    dlg._fetch_remote_all = lambda: None
 
     assert "instalado" in _install(dlg, "b1", _fake_engine(tmp_path / "a.tgz", "b1"))
     assert cfg["engine"]["tag"] == "b1" and "engine_prev" not in cfg
@@ -224,6 +192,7 @@ def test_motor_malicioso_rechazado(qapp, tmp_path, monkeypatch):
     eng.mkdir()
     monkeypatch.setattr(nm_downloads, "ENGINE_DIR", eng)
     monkeypatch.setattr(nm_downloads, "gpu_info", lambda: None)
+    monkeypatch.setattr(nm_downloads.DownloadsDialog, "_fetch_remote_all", lambda self: None)
     arc = tmp_path / "mal.tgz"
     with tarfile.open(arc, "w:gz") as tf:
         ti = tarfile.TarInfo("../../escapado")
@@ -234,3 +203,46 @@ def test_motor_malicioso_rechazado(qapp, tmp_path, monkeypatch):
     msg = _install(dlg, "bX", arc)
     assert "seguridad" in msg or "Error" in msg
     assert not (tmp_path / "escapado").exists() and not any(eng.iterdir())
+
+
+# ------------------------------------------------------------- args por modelo
+def test_args_extra_por_modelo(qapp, tmp_path, monkeypatch):
+    import json as _json
+    import nm_common
+    models = tmp_path / "models"
+    (models / "mistral").mkdir(parents=True)
+    a = models / "mistral" / "Ministral-3-8B-Instruct-2512-Q4_K_M.gguf"
+    b = models / "Qwen3.5-4B-Q4_K_M.gguf"
+    for m in (a, b):
+        m.write_bytes(b"GGUF")
+    cfg_path = tmp_path / "cfg" / "config.json"
+    cfg_path.parent.mkdir()
+    # config de la 1.3: args en el perfil
+    cfg_path.write_text(_json.dumps({"models_dir": str(models), "profiles": {
+        "Torre": {"model": str(b), "extra_args": "--n-cpu-moe 4"}}}))
+    monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
+    import nemotron_manager
+    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
+    w = nemotron_manager.MainWindow()
+    try:
+        assert w.extra_edit.text() == "--n-cpu-moe 4"            # migrado al modelo del perfil
+        w.model_combo.setCurrentIndex(w.model_combo.findData(str(a)))
+        assert w.extra_edit.text() == ""                         # Ministral aún no tiene args
+        w.extra_edit.setText("--temp 0.15 --top-p 1")
+        w.model_combo.setCurrentIndex(w.model_combo.findData(str(b)))
+        assert w.extra_edit.text() == "--n-cpu-moe 4"
+        w.model_combo.setCurrentIndex(w.model_combo.findData(str(a)))
+        assert w.extra_edit.text() == "--temp 0.15 --top-p 1"
+        assert "los de Args extra" in w.sampling_label.text()       # sus valores mandan
+        w._refresh_models()                                      # recargar la lista no los pierde
+        assert w.extra_edit.text() == "--temp 0.15 --top-p 1"
+        saved = _json.loads(cfg_path.read_text())["model_args"]
+        assert saved == {"mistral/Ministral-3-8B-Instruct-2512-Q4_K_M.gguf": "--temp 0.15 --top-p 1",
+                         "Qwen3.5-4B-Q4_K_M.gguf": "--n-cpu-moe 4"}
+        w.extra_edit.setText("")                                 # vaciar = olvidar
+        w._save_profile()
+        assert "mistral/Ministral-3-8B-Instruct-2512-Q4_K_M.gguf" not in w.cfg["model_args"]
+    finally:
+        w.vram_timer.stop()
+        w.assistant.shutdown()
+        w.deleteLater()

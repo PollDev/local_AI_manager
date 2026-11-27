@@ -73,7 +73,9 @@ DEFAULT_CONFIG = {
     "models_dir": "~/models",
     "last_profile": "",
     "engine": {},            # {tag, variant, path, lib_dirs}
-    "custom_models": [],     # [{repo, pattern}]
+    "custom_models": [],     # [{repo, pattern, source: hf|ms}]
+    "model_source": {},      # id del modelo -> fuente elegida (hf|ms)
+    "model_args": {},        # modelo (ruta relativa a models_dir) -> args extra
     "profiles": {
         "Torre": dict(DEFAULT_PROFILE),
         "Portátil": dict(DEFAULT_PROFILE, ctx=8192),
@@ -172,7 +174,70 @@ def human_size(n: float) -> str:
     return f"{n:.1f} GB"
 
 
+# ------------------------------------------------------------------ muestreo
+# Valores que la app envía en cada petición del asistente, según la familia del
+# modelo (por el nombre del archivo) y si razona o no. Lo que pongas en «Args extra»
+# (--temp, --top-p…) manda: ese parámetro deja de enviarse y se usa el del servidor.
+SAMPLING_PRESETS = {
+    # Lo que usaba la app hasta la 1.2 (recomendación de NVIDIA para Nemotron)
+    "nemotron": {True: {"temperature": 0.6, "top_p": 0.95},
+                 False: {"temperature": 0.6, "top_p": 0.95}},
+    # Qwen3 / Qwen3.5 / Qwen3.6: razonando, el perfil «preciso» de Qwen (código y
+    # herramientas); sin razonar, el perfil general de instrucciones.
+    "qwen": {True: {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
+                    "presence_penalty": 0.0},
+             False: {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0,
+                     "presence_penalty": 1.5}},
+}
+FAMILY_NAMES = {"nemotron": "Nemotron", "qwen": "Qwen", "": "Genérico"}
+# parámetro de la petición -> opciones equivalentes de llama-server
+SAMPLING_FLAGS = {
+    "temperature": ("--temp",), "top_p": ("--top-p",), "top_k": ("--top-k",),
+    "min_p": ("--min-p",), "presence_penalty": ("--presence-penalty",),
+    "repeat_penalty": ("--repeat-penalty",),
+}
+
+
+def model_family(model_path: str) -> str:
+    name = Path(model_path or "").name.lower()
+    if "qwen" in name:
+        return "qwen"
+    if "nemotron" in name:
+        return "nemotron"
+    return ""
+
+
+def sampling_for(model_path: str, reasoning: bool, extra_args: list[str] | None = None) -> dict:
+    """Parámetros de muestreo para la petición. Sin familia conocida se usan los de
+    Nemotron (el comportamiento de siempre)."""
+    fam = model_family(model_path) or "nemotron"
+    params = dict(SAMPLING_PRESETS[fam][bool(reasoning)])
+    given = {a.split("=", 1)[0] for a in (extra_args or [])}
+    for key, flags in SAMPLING_FLAGS.items():
+        if given & set(flags):
+            params.pop(key, None)
+    return params
+
+
+def describe_sampling(model_path: str, reasoning: bool, extra_args: list[str] | None = None) -> str:
+    fam = model_family(model_path)
+    params = sampling_for(model_path, reasoning, extra_args)
+    short = {"temperature": "temp", "presence_penalty": "presence"}
+    vals = " · ".join(f"{short.get(k, k)} {v:g}" for k, v in params.items())
+    mode = "razonando" if reasoning else "sin razonar"
+    return f"{FAMILY_NAMES[fam]} ({mode}): {vals or 'los de Args extra'}"
+
+
 # ------------------------------------------------------ integridad / extracción
+def is_gguf(path: Path) -> bool:
+    """True si el archivo empieza por la cabecera mágica de GGUF."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
 def sha256_file(path: Path, chunk: int = 4 * 1024 * 1024, cancelled=lambda: False) -> str | None:
     """SHA-256 de un archivo por bloques. None si se cancela."""
     h = hashlib.sha256()

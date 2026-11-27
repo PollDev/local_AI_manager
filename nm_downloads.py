@@ -3,12 +3,17 @@ Descargas de Nemotron Manager: motor llama.cpp (binarios oficiales) y modelos GG
 
 - Motor: última release de ggml-org/llama.cpp en GitHub, variante CUDA 12/13,
   Vulkan o CPU. Se instala en ~/.local/share/nemotron-manager/llama.cpp/.
-- Modelos: repos GGUF de Hugging Face, guardados en la carpeta de modelos.
+- Modelos: repos GGUF de Hugging Face o ModelScope, enlaces directos o archivos
+  locales, guardados en la carpeta de modelos. Se muestra siempre la procedencia
+  (oficial / llama.cpp / comunidad), ver nm_sources.
 - Descargas reanudables (.part + cabecera Range).
-- Integridad: SHA-256 cuando el origen lo publica (lfs.oid en Hugging Face,
-  digest en las releases de GitHub). Si el archivo remoto cambia entre sesiones,
-  el .part a medias se descarta en vez de mezclar dos versiones.
+- Integridad: SHA-256 cuando el origen lo publica (lfs.oid en Hugging Face, Sha256
+  en ModelScope, digest en las releases de GitHub). Si el archivo remoto cambia entre
+  sesiones, el .part a medias se descarta en vez de mezclar dos versiones. Si el mismo
+  archivo está en dos fuentes con hashes distintos, se avisa antes de descargar.
+  Los .gguf se comprueban además por su cabecera.
 """
+import hashlib
 import json
 import os
 import re
@@ -19,47 +24,75 @@ from pathlib import Path
 
 from PySide6.QtCore import (QObject, QProcess, QProcessEnvironment, Qt, QThread, QTimer,
                             QUrl, Signal)
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
-from PySide6.QtWidgets import (QComboBox, QDialog, QGridLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
-from nm_common import (DL_DIR, ENGINE_DIR, USER_AGENT, UnsafeArchive, expand, gpu_info,
-                       human_size, safe_extract, save_config, sha256_file)
+import nm_sources as src
+from nm_common import (DL_DIR, ENGINE_DIR, SPLIT_RE, USER_AGENT, UnsafeArchive, expand,
+                       gpu_info, human_size, is_gguf, safe_extract, save_config, sha256_file)
 
 GITHUB_API = os.environ.get("NM_GITHUB_API", "https://api.github.com")
-HF_BASE = os.environ.get("NM_HF_BASE", "https://huggingface.co")
 LLAMA_REPO = "ggml-org/llama.cpp"
 
+# Q4_K_M normal (no el «UD-Q4_K_M» de unsloth), entero o partido
+Q4KM = r"(?<!UD)-Q4_K_M(-\d{5}-of-\d{5})?\.gguf$"
+
+# sources: fuentes en orden de preferencia; si hay varias, son espejos de los mismos
+# archivos (mismo nombre y mismo SHA-256). creator: dueño del repo que se considera
+# «oficial». rec: entra en la recomendación por VRAM.
 CATALOG = [
-    {"name": "Nemotron Nano 9B v2", "quant": "Q4_K_M",
-     "repo": "bartowski/nvidia_NVIDIA-Nemotron-Nano-9B-v2-GGUF",
-     "pattern": r"Q4_K_M\.gguf$", "min_vram": 7000,
+    {"id": "nemotron-nano-9b-v2", "name": "Nemotron Nano 9B v2", "quant": "Q4_K_M",
+     "creator": "nvidia", "pattern": r"Q4_K_M\.gguf$", "min_vram": 7000, "rec": True,
+     "sources": [("hf", "bartowski/nvidia_NVIDIA-Nemotron-Nano-9B-v2-GGUF")],
      "note": "Para GPUs de 8 GB"},
-    {"name": "Nemotron 3 Nano 4B", "quant": "Q4_K_M",
-     "repo": "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF",
-     "pattern": r"Q4_K_M\.gguf$", "min_vram": 4000,
+    {"id": "nemotron-3-nano-4b", "name": "Nemotron 3 Nano 4B", "quant": "Q4_K_M",
+     "creator": "nvidia", "pattern": r"Q4_K_M\.gguf$", "min_vram": 4000, "rec": True,
+     "sources": [("hf", "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF")],
      "note": "Para GPUs de 6 GB"},
-    {"name": "Nemotron 3 Nano 30B-A3B", "quant": "Q4_K_M",
-     "repo": "bartowski/nvidia_Nemotron-3-Nano-30B-A3B-GGUF",
-     "pattern": r"Q4_K_M(-\d{5}-of-\d{5})?\.gguf$", "min_vram": 0,
+    {"id": "nemotron-3-nano-30b-a3b", "name": "Nemotron 3 Nano 30B-A3B", "quant": "Q4_K_M",
+     "creator": "nvidia", "pattern": r"Q4_K_M(-\d{5}-of-\d{5})?\.gguf$", "min_vram": 0,
+     "sources": [("hf", "bartowski/nvidia_Nemotron-3-Nano-30B-A3B-GGUF")],
      "note": "Avanzado: VRAM + RAM con --n-cpu-moe"},
+    {"id": "qwen3-4b", "name": "Qwen3 4B", "quant": "Q4_K_M",
+     "creator": "Qwen", "pattern": Q4KM, "min_vram": 4000,
+     "sources": [("hf", "Qwen/Qwen3-4B-GGUF"), ("ms", "Qwen/Qwen3-4B-GGUF")],
+     "note": "Generación anterior, GGUF publicado por Qwen · 6 GB"},
+    {"id": "qwen3-8b", "name": "Qwen3 8B", "quant": "Q4_K_M",
+     "creator": "Qwen", "pattern": Q4KM, "min_vram": 7000,
+     "sources": [("hf", "Qwen/Qwen3-8B-GGUF"), ("ms", "Qwen/Qwen3-8B-GGUF")],
+     "note": "Generación anterior, GGUF publicado por Qwen · 8 GB"},
+    {"id": "qwen3.5-4b", "name": "Qwen3.5 4B", "quant": "Q4_K_M",
+     "creator": "Qwen", "pattern": Q4KM, "min_vram": 4000,
+     "sources": [("hf", "unsloth/Qwen3.5-4B-GGUF"), ("ms", "unsloth/Qwen3.5-4B-GGUF")],
+     "note": "Qwen no publica GGUF de la 3.5 · 6 GB · motor de 2026"},
+    {"id": "qwen3.5-9b", "name": "Qwen3.5 9B", "quant": "Q4_K_M",
+     "creator": "Qwen", "pattern": Q4KM, "min_vram": 7000,
+     "sources": [("hf", "unsloth/Qwen3.5-9B-GGUF"), ("ms", "unsloth/Qwen3.5-9B-GGUF")],
+     "note": "Qwen no publica GGUF de la 3.5 · 8 GB · motor de 2026"},
+    {"id": "qwen3.6-35b-a3b", "name": "Qwen3.6 35B-A3B", "quant": "Q4_K_M",
+     "creator": "Qwen", "pattern": Q4KM, "min_vram": 0,
+     "sources": [("hf", "unsloth/Qwen3.6-35B-A3B-GGUF"), ("ms", "unsloth/Qwen3.6-35B-A3B-GGUF")],
+     "note": "Avanzado: VRAM + RAM con --n-cpu-moe (~22 GB)"},
 ]
 
 # Modelos de voz (se ejecutan en CPU). "local" es relativo a la carpeta de modelos.
 VOICE_CATALOG = [
     {"name": "Whisper small", "quant": "transcripción",
-     "repo": "Systran/faster-whisper-small", "pattern": r"^[^/.][^/]*\.(bin|json|txt)$",
+     "repo": "Systran/faster-whisper-small", "creator": "Systran", "pattern": r"^[^/.][^/]*\.(bin|json|txt)$",
      "local": "voz/whisper-small", "note": "Rápido en CPU · recomendado para empezar"},
     {"name": "Whisper medium", "quant": "transcripción",
-     "repo": "Systran/faster-whisper-medium", "pattern": r"^[^/.][^/]*\.(bin|json|txt)$",
+     "repo": "Systran/faster-whisper-medium", "creator": "Systran", "pattern": r"^[^/.][^/]*\.(bin|json|txt)$",
      "local": "voz/whisper-medium", "note": "Más preciso, algo más lento"},
     {"name": "Piper davefx", "quant": "voz es_ES",
-     "repo": "rhasspy/piper-voices", "subpath": "es/es_ES",
+     "repo": "rhasspy/piper-voices", "subpath": "es/es_ES", "creator": "rhasspy",
      "pattern": r"es_ES-davefx-medium\.onnx(\.json)?$",
      "local": "voz/piper", "note": "Voz masculina, español de España"},
     {"name": "Piper sharvard", "quant": "voz es_ES",
-     "repo": "rhasspy/piper-voices", "subpath": "es/es_ES",
+     "repo": "rhasspy/piper-voices", "subpath": "es/es_ES", "creator": "rhasspy",
      "pattern": r"es_ES-sharvard-medium\.onnx(\.json)?$",
      "local": "voz/piper", "note": "Otra voz de español de España"},
 ]
@@ -91,7 +124,8 @@ def get_json(net, url: str, callback):
 
     def done():
         if reply.error() != QNetworkReply.NoError:
-            callback(None, reply.errorString())
+            code = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+            callback(None, f"HTTP {code}" if code else reply.errorString())
         else:
             try:
                 callback(json.loads(bytes(reply.readAll())), None)
@@ -102,11 +136,45 @@ def get_json(net, url: str, callback):
     reply.finished.connect(done)
 
 
+def head_size(net, url: str, callback):
+    """HEAD asíncrono siguiendo redirecciones; callback(tamaño o 0, error_str o None)."""
+    req = _request(url)
+    req.setTransferTimeout(20000)
+    reply = net.head(req)
+
+    def done():
+        if reply.error() != QNetworkReply.NoError:
+            code = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+            callback(0, f"HTTP {code}" if code else reply.errorString())
+        else:
+            try:
+                size = int(reply.header(QNetworkRequest.ContentLengthHeader) or 0)
+            except (TypeError, ValueError):
+                size = 0
+            callback(size, None)
+        reply.deleteLater()
+
+    reply.finished.connect(done)
+
+
 def free_space(path: Path) -> int:
     p = path
     while not p.exists():
         p = p.parent
     return shutil.disk_usage(p).free
+
+
+def preselect(quants, vram: int, exclude=()) -> int | None:
+    """Fila a marcar de entrada: Q4_K_M; si no hay, la mayor que cabe en la GPU; si no,
+    la más pequeña."""
+    rows = [(i, q, s) for i, (q, s, _n) in enumerate(quants) if q not in exclude]
+    if not rows:
+        return None
+    for i, q, _s in rows:
+        if q == "Q4_K_M":
+            return i
+    fitting = [i for i, _q, s in rows if vram and s < vram * 0.85]
+    return fitting[-1] if fitting else rows[0][0]
 
 
 # ------------------------------------------------------------------ hilos
@@ -148,6 +216,46 @@ class ExtractWorker(QThread):
                 self.result = f"{arc.name}: {e}"
                 return
         self.result = ""
+
+
+class CopyWorker(QThread):
+    """Copia archivos (importar modelos) calculando su SHA-256 a la vez.
+    result: {destino: sha256}; error: mensaje o ""."""
+    progress = Signal(object, object)      # bytes copiados, total
+
+    def __init__(self, pairs):
+        super().__init__()
+        self.pairs = list(pairs)           # [(origen, destino)]
+        self.cancelled = False
+        self.result, self.error = {}, "sin terminar"
+
+    def run(self):
+        total = sum(s.stat().st_size for s, _d in self.pairs)
+        done = 0
+        for s, d in self.pairs:
+            d.parent.mkdir(parents=True, exist_ok=True)
+            tmp = d.with_name(d.name + ".part")
+            h = hashlib.sha256()
+            try:
+                with open(s, "rb") as fi, open(tmp, "wb") as fo:
+                    while block := fi.read(8 * 1024 * 1024):
+                        if self.cancelled:
+                            raise InterruptedError
+                        fo.write(block)
+                        h.update(block)
+                        done += len(block)
+                        self.progress.emit(done, total)
+                tmp.replace(d)
+                self.result[d] = h.hexdigest()
+            except InterruptedError:
+                tmp.unlink(missing_ok=True)
+                self.error = "Cancelado"
+                return
+            except OSError as e:
+                tmp.unlink(missing_ok=True)
+                self.error = f"{s.name}: {e}"
+                return
+        self.error = ""
 
 
 def _sidecar(part: Path) -> Path:
@@ -317,6 +425,13 @@ class Downloader(QObject):
         self.hasher.start()
 
     def _commit_file(self):
+        if self.cur_dest.suffix.lower() == ".gguf" and not is_gguf(self.part):
+            # una página de error o de inicio de sesión guardada como .gguf
+            self.part.unlink(missing_ok=True)
+            _sidecar(self.part).unlink(missing_ok=True)
+            self.queue.clear()
+            return self.finished.emit(False, f"{self.cur_dest.name}: lo descargado no es un "
+                                             "modelo GGUF (¿enlace caducado o que pide sesión?)")
         _sidecar(self.part).unlink(missing_ok=True)
         self.part.replace(self.cur_dest)
         self.done_prev += self.cur_dest.stat().st_size
@@ -330,18 +445,6 @@ def _gh_digest(asset: dict) -> str:
     """GitHub publica 'digest': 'sha256:<hex>' en los assets de las releases."""
     d = asset.get("digest") or ""
     return d.split(":", 1)[1] if d.startswith("sha256:") else ""
-
-
-def _hf_files(data) -> list[tuple[str, int, str]]:
-    """[(ruta, tamaño, sha256)] de la respuesta de /api/models/<repo>/tree.
-    El SHA-256 solo existe para archivos LFS (los grandes); los pequeños llevan ""."""
-    out = []
-    for f in data:
-        if f.get("type") != "file":
-            continue
-        lfs = f.get("lfs") or {}
-        out.append((f["path"], int(lfs.get("size") or f.get("size") or 0), lfs.get("oid") or ""))
-    return out
 
 
 def resolve_variant(choice: str, gpu: dict | None) -> str:
@@ -405,8 +508,11 @@ class DownloadsDialog(QDialog):
         self.dl.finished.connect(self._on_dl_finished)
         self.dl.status.connect(self._say)
         self.extractor = None
+        self.copier = None
+        self.hasher = None        # SHA-256 informativo tras descargar desde URL
         self.on_dl_ok = None
-        self.remote = {}          # clave -> [(path, size, sha256)] o None si falló
+        self.remote = {}          # clave de listado -> [(path, size, sha256)] o None si falló
+        self.remote_err = {}      # clave de listado -> error ("HTTP 404"…)
         self.fetching = set()
         self._build_ui()
         self._refresh_engine()
@@ -459,16 +565,42 @@ class DownloadsDialog(QDialog):
         self.models_grid.setColumnStretch(0, 1)
         ml.addWidget(self.models_grid_host)
         custom = QHBoxLayout()
-        self.repo_edit = QLineEdit(placeholderText="usuario/repo-GGUF de Hugging Face")
-        self.pat_edit = QLineEdit(placeholderText="Q4_K_M")
-        self.pat_edit.setMaximumWidth(110)
-        add = QPushButton("Añadir")
-        add.clicked.connect(self._add_custom)
+        self.src_combo = QComboBox()
+        for k, v in src.SOURCE_NAMES.items():
+            self.src_combo.addItem(v, k)
+        self.repo_edit = QLineEdit(placeholderText="usuario/repo-GGUF o su URL "
+                                                   "(luego eliges la cuantización)")
+        self.repo_edit.returnPressed.connect(self._add_custom)
+        self.add_btn = QPushButton("Añadir…")
+        self.add_btn.clicked.connect(self._add_custom)
         custom.addWidget(QLabel("Otro:"))
+        custom.addWidget(self.src_combo)
         custom.addWidget(self.repo_edit, 1)
-        custom.addWidget(self.pat_edit)
-        custom.addWidget(add)
+        custom.addWidget(self.add_btn)
         ml.addLayout(custom)
+        other = QHBoxLayout()
+        other.addWidget(QLabel("<small>Sin repositorio:</small>"))
+        self.url_btn = QPushButton("Desde URL…")
+        self.url_btn.setToolTip("Descargar un .gguf desde un enlace directo, p. ej. la web "
+                                "del creador del modelo")
+        self.url_btn.clicked.connect(self.download_from_url)
+        self.import_btn = QPushButton("Importar archivo…")
+        self.import_btn.setToolTip("Copiar a la carpeta de modelos un .gguf que ya tienes "
+                                   "(USB, otro equipo…)")
+        self.import_btn.clicked.connect(self.import_files)
+        other.addWidget(self.url_btn)
+        other.addWidget(self.import_btn)
+        other.addStretch()
+        legend = QLabel("<small>Procedencia: "
+                        f"<span style='color:{src.TRUST_COLOR['oficial']}'>oficial</span> = "
+                        "lo publica quien creó el modelo · "
+                        f"<span style='color:{src.TRUST_COLOR['llama.cpp']}'>llama.cpp</span>"
+                        " = equipo de llama.cpp · "
+                        f"<span style='color:{src.TRUST_COLOR['comunidad']}'>comunidad</span>"
+                        " = terceros</small>")
+        legend.setWordWrap(True)
+        ml.addLayout(other)
+        ml.addWidget(legend)
         lay.addWidget(mod)
 
         vox = QGroupBox("Voz (transcripción y síntesis, en CPU)")
@@ -508,6 +640,9 @@ class DownloadsDialog(QDialog):
         self.variant_combo.setEnabled(not busy)
         self.models_grid_host.setEnabled(not busy)
         self.voice_grid_host.setEnabled(not busy)
+        self.url_btn.setEnabled(not busy)
+        self.add_btn.setEnabled(not busy)
+        self.import_btn.setEnabled(not busy)
         self.cancel_btn.setEnabled(busy)
         if not busy:
             self.bar.setValue(0)
@@ -668,40 +803,65 @@ class DownloadsDialog(QDialog):
         self.engineChanged.emit()
 
     # ------------------------------------------------------------- modelos
+    @staticmethod
+    def _norm(e: dict) -> dict:
+        """Entrada con 'id' y 'sources' aunque venga en el formato antiguo (repo/subpath)."""
+        e = dict(e)
+        if "sources" not in e:
+            e["sources"] = [("hf", e["repo"])]
+        e["sources"] = [tuple(s) for s in e["sources"]]
+        e.setdefault("id", f"{e['sources'][0][1]}::{e.get('subpath', '')}::{e['pattern']}")
+        return e
+
     def _entries(self):
-        out = []
-        for e in CATALOG:
-            out.append(dict(e))
+        out = [self._norm(e) for e in CATALOG]
         for c in self.cfg.get("custom_models", []):
-            out.append({"name": c["repo"].split("/")[-1], "quant": c["pattern"],
-                        "repo": c["repo"], "pattern": re.escape(c["pattern"]) + r".*\.gguf$",
-                        "min_vram": 0, "note": "Añadido por ti", "custom": True})
+            s = c.get("source", "hf")
+            out.append(self._norm({
+                "id": f"custom:{s}:{c['repo']}:{c['pattern']}",
+                "name": c["repo"].split("/")[-1], "quant": c["pattern"],
+                "sources": [(s, c["repo"])],
+                "pattern": src.quant_pattern(c["pattern"]),
+                "min_vram": 0, "note": "Añadido por ti", "custom": True,
+                "custom_ref": c}))
         return out
 
-    def _recommended_repo(self):
+    def _voice_entries(self):
+        return [self._norm(e) for e in VOICE_CATALOG]
+
+    def _recommended_id(self):
         if not self.gpu:
             return None
-        fits = [e for e in CATALOG if 0 < e["min_vram"] <= self.gpu["vram_mb"]]
-        return max(fits, key=lambda e: e["min_vram"])["repo"] if fits else None
+        fits = [e for e in CATALOG if e.get("rec") and 0 < e["min_vram"] <= self.gpu["vram_mb"]]
+        return max(fits, key=lambda e: e["min_vram"])["id"] if fits else None
+
+    def _chosen(self, e) -> tuple[str, str]:
+        """(fuente, repo) elegidos para esta entrada."""
+        want = self.cfg.get("model_source", {}).get(e["id"])
+        for s in e["sources"]:
+            if s[0] == want:
+                return s
+        return e["sources"][0]
 
     @staticmethod
-    def _key(entry) -> str:
-        return entry["repo"] + "::" + entry.get("subpath", "")
+    def _rkey(source: str, repo: str, sub: str = "") -> str:
+        return f"{source}:{repo}::{sub}"
 
-    def _local_dir(self, entry) -> Path:
-        return Path(expand(self.cfg["models_dir"])) / (entry.get("local")
-                                                       or entry["repo"].split("/")[-1])
+    def _local_dir(self, e) -> Path:
+        return Path(expand(self.cfg["models_dir"])) / (e.get("local")
+                                                       or e["sources"][0][1].split("/")[-1])
 
-    def _matching(self, entry, files):
-        rx = re.compile(entry["pattern"], re.IGNORECASE)
+    def _matching(self, e, files):
+        rx = re.compile(e["pattern"], re.IGNORECASE)
         return [f for f in files if rx.search(f[0]) and "mmproj" not in f[0].lower()]
 
-    def _model_state(self, entry):
+    def _model_state(self, e):
         """(estado, archivos_remotos, tamaño_total)."""
-        local = self._local_dir(entry)
-        remote = self.remote.get(self._key(entry))
+        local = self._local_dir(e)
+        key = self._rkey(*self._chosen(e), e.get("subpath", ""))
+        remote = self.remote.get(key)
         if remote:
-            files = self._matching(entry, remote)
+            files = self._matching(e, remote)
             total = sum(f[1] for f in files)
             if not files:
                 return "missing", [], 0
@@ -714,14 +874,22 @@ class DownloadsDialog(QDialog):
             return "absent", files, total
         # sin datos remotos: mirar solo en disco
         if local.is_dir():
-            rx = re.compile(entry["pattern"], re.IGNORECASE)
+            rx = re.compile(e["pattern"], re.IGNORECASE)
             if any(rx.search(p.name) for p in local.glob("*") if not p.name.endswith(".part")):
                 return "done", [], 0
-        return "unknown" if remote is None and self._key(entry) in self.remote else "loading", [], 0
+        if key in self.remote:          # la consulta terminó sin datos
+            if remote == [] or self.remote_err.get(key) == "HTTP 404":
+                return "notfound", [], 0
+            return "unknown", [], 0
+        return "loading", [], 0
 
     def _rebuild_models(self):
-        self._fill_grid(self.models_grid, self._entries(), self._recommended_repo())
-        self._fill_grid(self.voice_grid, [dict(e) for e in VOICE_CATALOG], None)
+        self._fill_grid(self.models_grid, self._entries(), self._recommended_id())
+        self._fill_grid(self.voice_grid, self._voice_entries(), None)
+
+    def _source_label(self, e, s) -> str:
+        name = src.SOURCE_NAMES.get(s[0], s[0])
+        return f"{name} · {src.owner(s[1])}"
 
     def _fill_grid(self, grid, entries, rec):
         while grid.count():
@@ -730,13 +898,31 @@ class DownloadsDialog(QDialog):
                 w.deleteLater()
         for row, e in enumerate(entries):
             state, files, total = self._model_state(e)
-            star = "★ " if e["repo"] == rec else ""
+            chosen = self._chosen(e)
+            level = src.trust(chosen[1], e.get("creator", ""))
+            star = "★ " if e["id"] == rec else ""
+            badge = (f"<span style='color:{src.TRUST_COLOR[level]}'>"
+                     f"{src.TRUST_LABEL[level]}</span>")
             name = QLabel(f"{star}<b>{e['name']}</b> · {e['quant']}<br>"
-                          f"<small>{e['note']}{' · recomendado para tu GPU' if star else ''}</small>")
+                          f"<small>{badge} · {e['note']}"
+                          f"{' · recomendado para tu GPU' if star else ''}</small>")
+            name.setToolTip(src.page_url(*chosen))
+            if len(e["sources"]) > 1:
+                where = QComboBox()
+                for s in e["sources"]:
+                    where.addItem(self._source_label(e, s), s[0])
+                where.setCurrentIndex(where.findData(chosen[0]))
+                where.setToolTip("Fuente de descarga (los mismos archivos en dos sitios; "
+                                 "si sus SHA-256 no coinciden se avisa)")
+                where.currentIndexChanged.connect(
+                    lambda _i, e=e, w=where: self._set_source(e, w.currentData()))
+            else:
+                where = QLabel(f"<small>{self._source_label(e, chosen)}</small>")
             size = QLabel(human_size(total) if total else "")
             size.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             label_txt = {"done": "Descargado ✓", "partial": "Incompleto", "absent": "",
                          "missing": "Sin archivos", "unknown": "Sin conexión",
+                         "notfound": "No está en esta fuente",
                          "loading": "Consultando…"}[state]
             st = QLabel(label_txt)
             btns = QWidget()
@@ -750,37 +936,84 @@ class DownloadsDialog(QDialog):
                 b = QPushButton("Borrar")
                 b.clicked.connect(lambda _=False, e=e: self.delete_model(e))
                 bl.addWidget(b)
+            web = QPushButton("↗")
+            web.setToolTip(f"Abrir la página del repositorio\n{src.page_url(*chosen)}")
+            web.setMaximumWidth(28)
+            web.clicked.connect(lambda _=False, c=chosen:
+                                QDesktopServices.openUrl(QUrl(src.page_url(*c))))
+            bl.addWidget(web)
+            if e.get("custom") and state == "missing":
+                b = QPushButton("Elegir…")
+                b.setToolTip("Este repo no tiene esa cuantización: elige otra de la lista")
+                b.clicked.connect(lambda _=False, e=e: self._rechoose_quant(e))
+                bl.addWidget(b)
             if e.get("custom"):
                 b = QPushButton("✕")
                 b.setToolTip("Quitar de la lista")
                 b.setMaximumWidth(28)
                 b.clicked.connect(lambda _=False, e=e: self._remove_custom(e))
                 bl.addWidget(b)
-            for col, w in enumerate((name, size, st, btns)):
+            for col, w in enumerate((name, where, size, st, btns)):
                 grid.addWidget(w, row, col)
 
-    def _fetch_remote_all(self):
-        for e in self._entries() + VOICE_CATALOG:
-            if self._key(e) not in self.remote and self._key(e) not in self.fetching:
-                self.fetching.add(self._key(e))
-                self._fetch_remote(e)
+    def _set_source(self, e, source):
+        if not source:
+            return
+        self.cfg.setdefault("model_source", {})[e["id"]] = source
+        save_config(self.cfg)
+        QTimer.singleShot(0, self._rebuild_models)     # no destruir el combo en su señal
 
-    def _fetch_remote(self, entry):
-        key, repo, sub = self._key(entry), entry["repo"], entry.get("subpath", "")
+    def _fetch_remote_all(self):
+        """Consulta todas las fuentes (también las no elegidas, para comparar hashes)."""
+        for e in self._entries() + self._voice_entries():
+            for s, repo in e["sources"]:
+                self._fetch_remote(s, repo, e.get("subpath", ""))
+
+    def _fetch_remote(self, source, repo, sub=""):
+        key = self._rkey(source, repo, sub)
+        if key in self.remote or key in self.fetching:
+            return
+        self.fetching.add(key)
 
         def cb(data, err):
             self.fetching.discard(key)
-            if err or not isinstance(data, list):
-                self.remote[key] = None
-            else:
-                self.remote[key] = _hf_files(data)
+            files = None if err else src.parse_files(source, data, sub)
+            self.remote[key] = files
+            if err or files is None:
+                # ModelScope contesta 200 con un error en el JSON si el repo no existe
+                self.remote_err[key] = err or "HTTP 404"
             self._rebuild_models()
-        path = f"/{sub}" if sub else ""
-        get_json(self.net, f"{HF_BASE}/api/models/{repo}/tree/main{path}?recursive=true", cb)
+        get_json(self.net, src.files_api_url(source, repo, sub), cb)
+
+    def _mirror_conflicts(self, e, files) -> list[str]:
+        chosen = self._chosen(e)
+        out = []
+        for s in e["sources"]:
+            if s == chosen:
+                continue
+            other = self.remote.get(self._rkey(*s, e.get("subpath", "")))
+            if other:
+                out += [f"{n} ({src.SOURCE_NAMES.get(s[0], s[0])})"
+                        for n in src.hash_conflicts(files, self._matching(e, other))]
+        return out
 
     def download_model(self, entry, files):
+        source, repo = self._chosen(entry)
+        conflicts = self._mirror_conflicts(entry, files)
+        if conflicts:
+            r = QMessageBox.warning(
+                self, "Los hashes no coinciden",
+                "El mismo archivo tiene un SHA-256 distinto en la otra fuente:\n\n  "
+                + "\n  ".join(conflicts) +
+                "\n\nPuede ser una actualización que aún no se ha copiado, o que uno de los "
+                "dos esté modificado. Compruébalo en la página del repositorio antes de "
+                "seguir.\n\n¿Descargar igualmente desde "
+                f"{src.SOURCE_NAMES.get(source, source)}?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if r != QMessageBox.Yes:
+                return
         local = self._local_dir(entry)
-        items = [(f"{HF_BASE}/{entry['repo']}/resolve/main/{p}", local / Path(p).name, s, h)
+        items = [(src.file_url(source, repo, p), local / Path(p).name, s, h)
                  for p, s, h in files]
         pending = sum(s - (d.with_name(d.name + ".part").stat().st_size
                            if d.with_name(d.name + ".part").exists() else 0)
@@ -789,10 +1022,13 @@ class DownloadsDialog(QDialog):
             return self._say(f"No hay espacio suficiente: faltan {human_size(pending)}.",
                              error=True)
         self._set_busy(True)
-        self._say(f"Descargando {entry['name']} {entry['quant']}…")
+        self._say(f"Descargando {entry['name']} {entry['quant']} desde "
+                  f"{src.SOURCE_NAMES.get(source, source)} ({src.owner(repo)})…")
 
         def ok():
-            self._say(f"{entry['name']} descargado ✓")
+            nosha = [Path(p).name for p, _s, h in files if not h and p.endswith(".gguf")]
+            extra = (" · Sin SHA-256 publicado para: " + ", ".join(nosha)) if nosha else ""
+            self._say(f"{entry['name']} descargado ✓{extra}")
             self._set_busy(False)
             self._rebuild_models()
             self.modelsChanged.emit()
@@ -816,32 +1052,270 @@ class DownloadsDialog(QDialog):
         self.modelsChanged.emit()
 
     def _add_custom(self):
-        repo = self.repo_edit.text().strip().strip("/")
-        repo = repo.removeprefix("https://huggingface.co/")
-        pat = self.pat_edit.text().strip() or "Q4_K_M"
-        if repo.count("/") != 1:
-            return self._say("El repo debe tener la forma usuario/nombre.", error=True)
-        self.cfg.setdefault("custom_models", []).append({"repo": repo, "pattern": pat})
-        save_config(self.cfg)
-        self.repo_edit.clear()
-        self._rebuild_models()
-        self._fetch_remote({"repo": repo})
+        parsed = src.parse_repo(self.repo_edit.text())
+        if not parsed:
+            return self._say("El repo debe tener la forma usuario/nombre "
+                             "(o pega su URL de Hugging Face o ModelScope).", error=True)
+        source, repo = parsed
+        source = source or self.src_combo.currentData()
+        self._say(f"Consultando {repo} en {src.SOURCE_NAMES[source]}…")
+        self.add_btn.setEnabled(False)
+
+        def got(files, err):
+            self.add_btn.setEnabled(True)
+            if files is None:
+                return self._say(f"No se pudo consultar {repo}: "
+                                 + ("no existe en esta fuente" if err == "HTTP 404" else err),
+                                 error=True)
+            quants = src.list_quants(files)
+            if not quants:
+                return self._say(f"{repo} no tiene archivos .gguf.", error=True)
+            lst = self.cfg.setdefault("custom_models", [])
+            have = {c["pattern"] for c in lst
+                    if c["repo"] == repo and c.get("source", "hf") == source}
+            quant = self._ask_quant(repo, quants, exclude=have)
+            if not quant:
+                return self._say("")
+            lst.append({"repo": repo, "pattern": quant, "source": source})
+            save_config(self.cfg)
+            self.repo_edit.clear()
+            level = src.trust(repo)
+            self._say(f"Añadido {repo} · {quant} ({src.SOURCE_NAMES[source]}) · "
+                      f"procedencia: {level}"
+                      + ("" if level != "comunidad" else
+                         ". No lo publica el creador del modelo: revisa quién lo sube."))
+            self._rebuild_models()
+        self._list_repo(source, repo, got)
+
+    def _list_repo(self, source, repo, callback):
+        """Listado de un repo (de la caché si ya se consultó). callback(files|None, err)."""
+        key = self._rkey(source, repo)
+        if self.remote.get(key):
+            return callback(self.remote[key], None)
+
+        def cb(data, err):
+            files = None if err else src.parse_files(source, data)
+            if files is None:
+                err = err or "HTTP 404"
+                self.remote_err[key] = err
+            self.remote[key] = files
+            callback(files, err)
+        get_json(self.net, src.files_api_url(source, repo), cb)
+
+    def _rechoose_quant(self, entry):
+        source, repo = entry["sources"][0]
+
+        def got(files, err):
+            if files is None:
+                return self._say(f"No se pudo consultar {repo}: {err}", error=True)
+            quants = src.list_quants(files)
+            if not quants:
+                return self._say(f"{repo} no tiene archivos .gguf.", error=True)
+            ref = entry["custom_ref"]
+            others = {c["pattern"] for c in self.cfg.get("custom_models", [])
+                      if c is not ref and c["repo"] == repo and c.get("source", "hf") == source}
+            quant = self._ask_quant(repo, quants, exclude=others)
+            if quant:
+                ref["pattern"] = quant
+                save_config(self.cfg)
+                self._rebuild_models()
+        self._list_repo(source, repo, got)
+
+    def _ask_quant(self, repo: str, quants, exclude=()) -> str | None:
+        """Lista de cuantizaciones del repo para elegir una. None si se cancela."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Elegir cuantización")
+        lay = QVBoxLayout(dlg)
+        vram = self.gpu["vram_mb"] * 1024 ** 2 if self.gpu else 0
+        info = QLabel(f"<b>{repo}</b><br><small>Cada opción es el mismo modelo con otra "
+                      "compresión: más bits = más calidad y más tamaño. "
+                      "<b>Q4_K_M</b> suele ser el mejor equilibrio."
+                      + (f" Tu GPU tiene {vram / 1024 ** 3:.0f} GB: lo que no quepa irá más "
+                         "lento (parte en CPU)." if vram else "") + "</small>")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        lw = QListWidget()
+        for q, size, n in quants:
+            fits = vram and size < vram * 0.85
+            txt = f"{q}    {human_size(size)}"
+            if n > 1:
+                txt += f"  ·  {n} archivos"
+            if q in exclude:
+                txt += "  ·  ya añadido"
+            elif vram:
+                txt += "  ·  cabe en tu GPU" if fits else "  ·  no cabe entero en la GPU"
+            it = QListWidgetItem(txt)
+            it.setData(Qt.UserRole, q)
+            if q in exclude:
+                it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+            lw.addItem(it)
+        lw.setMinimumWidth(420)
+        row = preselect(quants, vram, exclude)
+        if row is not None:
+            lw.setCurrentRow(row)
+        lay.addWidget(lw)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Añadir")
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lw.itemDoubleClicked.connect(lambda _it: dlg.accept())
+        lay.addWidget(bb)
+        if dlg.exec() != QDialog.Accepted or not lw.currentItem():
+            return None
+        q = lw.currentItem().data(Qt.UserRole)
+        return None if q in exclude else q
 
     def _remove_custom(self, entry):
-        self.cfg["custom_models"] = [c for c in self.cfg.get("custom_models", [])
-                                     if c["repo"] != entry["repo"]]
+        ref = entry["custom_ref"]
+        self.cfg["custom_models"] = [c for c in self.cfg.get("custom_models", []) if c != ref]
         save_config(self.cfg)
         self._rebuild_models()
+
+    # --------------------------------------------------------- URL directa
+    def download_from_url(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Descargar desde URL")
+        form = QFormLayout(dlg)
+        info = QLabel("Enlace directo a un archivo <b>.gguf</b>, por ejemplo desde la web "
+                      "del creador del modelo. Si publica el SHA-256, pégalo para "
+                      "comprobar el archivo; si no, se calcula al terminar para que lo "
+                      "puedas comparar.")
+        info.setWordWrap(True)
+        url_edit = QLineEdit(placeholderText="https://…/modelo-Q4_K_M.gguf")
+        url_edit.setMinimumWidth(420)
+        sha_edit = QLineEdit(placeholderText="opcional")
+        form.addRow(info)
+        form.addRow("URL:", url_edit)
+        form.addRow("SHA-256:", sha_edit)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Descargar")
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.start_url_download(url_edit.text().strip(), sha_edit.text())
+
+    def start_url_download(self, url: str, sha_text: str = ""):
+        """Valida y lanza la descarga de un .gguf desde un enlace directo."""
+        if not re.match(r"^https?://", url, re.I):
+            return self._say("La URL debe empezar por https://", error=True)
+        name = src.url_filename(url)
+        if not name:
+            return self._say("La URL no apunta a un archivo .gguf.", error=True)
+        try:
+            sha = src.valid_sha256(sha_text)
+        except ValueError as e:
+            return self._say(str(e), error=True)
+        if url.lower().startswith("http://") and QMessageBox.question(
+                self, "Conexión sin cifrar",
+                "La URL usa http:// (sin cifrar): el archivo podría alterarse por el "
+                "camino. ¿Continuar?") != QMessageBox.Yes:
+            return
+        stem = SPLIT_RE.sub("", name).removesuffix(".gguf")
+        dest = Path(expand(self.cfg["models_dir"])) / stem / name
+        if dest.exists():
+            return self._say(f"Ya tienes {name} en la carpeta de modelos.", error=True)
+        self._set_busy(True)
+        self._say(f"Consultando {name}…")
+
+        def got_size(size, _err):
+            part = dest.with_name(dest.name + ".part")
+            pending = size - (part.stat().st_size if part.exists() else 0)
+            if size and free_space(dest.parent) < pending + 512 * 1024 ** 2:
+                self._set_busy(False)
+                return self._say(f"No hay espacio suficiente: faltan {human_size(pending)}.",
+                                 error=True)
+            self._say(f"Descargando {name}…")
+            self.on_dl_ok = lambda: self._url_done(dest, sha)
+            self.dl.start([(url, dest, size, sha)])
+        head_size(self.net, url, got_size)
+
+    def _url_done(self, dest: Path, sha: str):
+        self._set_busy(False)
+        self.modelsChanged.emit()
+        if sha:
+            return self._say(f"{dest.name} descargado ✓ · SHA-256 comprobado")
+        self._say(f"{dest.name} descargado ✓ · calculando su SHA-256…")
+        self.hasher = HashWorker(dest)
+
+        def done():
+            digest, self.hasher = self.hasher.result, None
+            if digest:
+                self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                self._say(f"{dest.name} descargado ✓\nSHA-256: {digest}\n"
+                          "Compáralo con el que publique el creador del modelo.")
+        self.hasher.finished.connect(done)
+        self.hasher.start()
+
+    # ----------------------------------------------------- archivo local
+    def import_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Importar modelos GGUF",
+                                                str(Path.home()), "Modelos GGUF (*.gguf)")
+        if paths:
+            self.start_import([Path(p) for p in paths])
+
+    def start_import(self, paths: list[Path]):
+        """Copia .gguf a <modelos>/importados/ comprobando cabecera y partes."""
+        root = Path(expand(self.cfg["models_dir"]))
+        bad = [p.name for p in paths if not is_gguf(p)]
+        if bad:
+            return self._say("No son modelos GGUF: " + ", ".join(bad), error=True)
+        inside = [p.name for p in paths if root.resolve() in p.resolve().parents]
+        if inside:
+            return self._say("Ya están en la carpeta de modelos: " + ", ".join(inside), error=True)
+        # modelos partidos: tienen que venir todas las partes
+        for p in paths:
+            m = re.search(r"-\d{5}-of-(\d{5})\.gguf$", p.name)
+            if m:
+                base = p.name[:m.start()]
+                got = [q for q in paths if q.name.startswith(base + "-")
+                       and re.search(r"-\d{5}-of-\d{5}\.gguf$", q.name)]
+                if len(got) != int(m.group(1)):
+                    return self._say(f"{base}: es un modelo partido en {int(m.group(1))} "
+                                     f"archivos y has elegido {len(got)}. Selecciónalos todos.",
+                                     error=True)
+        dest_dir = root / "importados"
+        pairs = [(p, dest_dir / p.name) for p in paths]
+        clash = [d.name for _s, d in pairs if d.exists()]
+        if clash:
+            return self._say("Ya existe en importados: " + ", ".join(clash), error=True)
+        need = sum(p.stat().st_size for p in paths)
+        if free_space(root) < need + 512 * 1024 ** 2:
+            return self._say(f"No hay espacio suficiente: necesito {human_size(need)}.",
+                             error=True)
+        self._set_busy(True)
+        self._say(f"Copiando {len(paths)} archivo(s) a {dest_dir}…")
+        self.copier = CopyWorker(pairs)
+        self.copier.progress.connect(lambda d, t: self._on_progress(d, t, 0.0))
+
+        def done():
+            w, self.copier = self.copier, None
+            self._set_busy(False)
+            if w.error:
+                return self._say("Importación cancelada." if w.error == "Cancelado"
+                                 else f"Error importando: {w.error}", error=w.error != "Cancelado")
+            self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            lines = [f"{d.name}: {h}" for d, h in w.result.items()]
+            self._say("Importado ✓  SHA-256 (compáralo con el que publique el creador):\n"
+                      + "\n".join(lines))
+            self.modelsChanged.emit()
+        self.copier.finished.connect(done)
+        self.copier.start()
 
     # ------------------------------------------------------------ progreso
     def _on_progress(self, done, total, speed):
         if total:
             self.bar.setRange(0, 1000)
             self.bar.setValue(int(done * 1000 / total))
-        self.bar.setFormat(f"{human_size(done)} / {human_size(total)} · "
-                           f"{human_size(speed)}/s")
+            txt = f"{human_size(done)} / {human_size(total)}"
+        else:                                   # tamaño desconocido (algunas URL)
+            self.bar.setRange(0, 0)
+            txt = human_size(done)
+        self.bar.setFormat(txt + (f" · {human_size(speed)}/s" if speed else ""))
 
     def _on_dl_finished(self, ok, msg):
+        self.bar.setRange(0, 100)
         cb, self.on_dl_ok = self.on_dl_ok, None
         if ok and cb:
             cb()
@@ -854,10 +1328,23 @@ class DownloadsDialog(QDialog):
             self._say(f"Error de descarga: {msg}", error=True)
 
     def _cancel(self):
+        if self.copier is not None:
+            self.copier.cancelled = True
         if self.dl.busy:
             self.dl.cancel()
 
     def closeEvent(self, event):
+        if self.copier is not None:
+            if QMessageBox.question(self, "Importación en curso",
+                                    "Se están copiando modelos. ¿Cancelar y cerrar?") \
+                    != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.copier.cancelled = True
+            self.copier.wait()
+        if self.hasher is not None:
+            self.hasher.cancelled = True
+            self.hasher.wait()
         if self.extractor is not None:
             QMessageBox.information(self, "Descargas", "Espera a que termine la instalación del motor.")
             event.ignore()
