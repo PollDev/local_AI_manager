@@ -28,6 +28,7 @@ from nm_common import (APP_ID, describe_sampling, engine_lib_dirs, expand,  # no
                        find_mmproj, find_models, load_config, port_in_use, sampling_for,
                        save_config, server_binary, vision_args)
 from nm_assistant import AssistantTab  # noqa: E402
+from nm_commands_tab import CommandsTab  # noqa: E402
 from nm_downloads import DownloadsDialog  # noqa: E402
 
 # Estados del servidor
@@ -258,6 +259,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(central, "Servidor")
         self.tabs.addTab(self.assistant, "Asistente de archivos")
         self.tabs.addTab(self.blender_assistant, "Asistente de Blender")
+        self.commands = CommandsTab(self)
+        self.tabs.addTab(self.commands, "Órdenes")
         self.setCentralWidget(self.tabs)
         self.resize(820, 680)
         self.statusBar()
@@ -742,6 +745,15 @@ class MainWindow(QMainWindow):
         self._save_profile()
         event.accept()
 
+    def toggle_talk(self):
+        """Atajo global --talk: a la pestaña de asistente abierta; desde Servidor u
+        Órdenes, a las órdenes rápidas."""
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, AssistantTab):
+            tab.toggle_talk()
+        else:
+            self.assistant.toggle_talk(target="commands")
+
     def current_assistant(self):
         """La pestaña de asistente abierta (la de archivos si se está en Servidor)."""
         tab = self.tabs.currentWidget()
@@ -749,7 +761,51 @@ class MainWindow(QMainWindow):
 
 
 # ------------------------------------------------------------------ main
+def command_arg(argv: list[str]) -> str | None:
+    """Texto de `--do "orden"` (o `--do=orden`), o None."""
+    for i, a in enumerate(argv):
+        if a == "--do":
+            return " ".join(argv[i + 1:]).strip()
+        if a.startswith("--do="):
+            return a.split("=", 1)[1].strip()
+    return None
+
+
+def run_command_headless(text: str) -> int:
+    """`--do` con la app cerrada: reglas y, si el servidor está en marcha, el modelo."""
+    import urllib.request
+    from nm_commands import CommandEngine
+    cfg = load_config()
+    engine = CommandEngine(cfg)
+    action = engine.plan(text)
+    if action is None:
+        prof = cfg.get("profiles", {}).get(cfg.get("last_profile", ""), {})
+        base = f"http://127.0.0.1:{prof.get('port', 8080)}"
+        try:
+            with urllib.request.urlopen(base + "/health", timeout=1) as r:
+                ok = r.status == 200
+        except OSError:
+            ok = False
+        if not ok:
+            print("No es una orden que conozca (y el servidor no está en marcha).")
+            return 1
+        try:
+            action = engine.plan_with_model(text, base + "/v1/chat/completions")
+        except OSError as e:
+            print(f"El modelo no ha respondido: {e}")
+            return 1
+    if action.kind == "blender":
+        print("Blender se abre desde la pestaña Asistente de Blender.")
+        return 1
+    r = engine.execute(action)
+    print(r.message)
+    return 0 if r.ok else 1
+
+
 def main() -> int:
+    if command_arg(sys.argv) == "":
+        print('Uso: nemotron-manager --do "abre la calculadora"')
+        return 2
     app = QApplication(sys.argv)
     app.setApplicationName("Nemotron Manager")
     app.setDesktopFileName(APP_ID)
@@ -757,10 +813,16 @@ def main() -> int:
     # instancia única: si ya hay una abierta, la trae al frente y sale
     sock = QLocalSocket()
     sock.connectToServer(APP_ID)
+    do_text = command_arg(sys.argv)
     if sock.waitForConnected(300):
-        sock.write(b"talk" if "--talk" in sys.argv else b"show")
+        if do_text is not None:
+            sock.write(b"do:" + do_text.encode("utf-8"))
+        else:
+            sock.write(b"talk" if "--talk" in sys.argv else b"show")
         sock.waitForBytesWritten(300)
         return 0
+    if do_text is not None:                  # sin la app abierta: se ejecuta y se sale
+        return run_command_headless(do_text)
 
     QLocalServer.removeServer(APP_ID)
     server = QLocalServer()
@@ -776,7 +838,9 @@ def main() -> int:
         msg = bytes(c.readAll())
         c.deleteLater()
         if msg == b"talk":
-            win.current_assistant().toggle_talk()   # sin traer la ventana al frente
+            win.toggle_talk()                       # sin traer la ventana al frente
+        elif msg.startswith(b"do:"):
+            win.commands.run(msg[3:].decode("utf-8", "replace"))
         else:
             win.bring_to_front()
 

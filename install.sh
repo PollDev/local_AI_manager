@@ -63,6 +63,21 @@ else
     echo "  ✓ bwrap puede aislar Blender"
 fi
 
+echo "→ Comprobando herramientas de las órdenes rápidas (opcionales)…"
+missing_cmd=()
+for t in wmctrl playerctl; do
+    command -v "$t" >/dev/null 2>&1 || missing_cmd+=("$t")
+done
+if [ ${#missing_cmd[@]} -gt 0 ]; then
+    echo "  Faltan: ${missing_cmd[*]} (wmctrl: traer ventanas al frente y cerrarlas;"
+    echo "  playerctl: pausar y cambiar de canción). Lo demás funciona sin ellas."
+    if ask "¿Instalarlas ahora con sudo apt?"; then
+        sudo apt install -y "${missing_cmd[@]}" || echo "  ⚠ No se han podido instalar."
+    fi
+else
+    echo "  ✓ wmctrl y playerctl"
+fi
+
 echo "→ Comprobando dependencias de voz (opcionales)…"
 if ! "$PY" -c "import faster_whisper, piper" 2>/dev/null; then
     if ask "¿Instalar soporte de voz (faster-whisper + piper-tts, ~300 MB)?"; then

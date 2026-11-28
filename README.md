@@ -1,6 +1,6 @@
 # Nemotron Manager
 
-Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (pensada para **NVIDIA Nemotron**, compatible con **Qwen** y cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar).
+Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (pensada para **NVIDIA Nemotron**, compatible con **Qwen** y cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen».
 
 Internet solo hace falta para la instalación y para descargar el motor y los modelos. Después todo funciona sin conexión.
 
@@ -75,7 +75,25 @@ Tener un asistente de IA propio, privado y local que:
 ### Dos asistentes, dos pestañas
 - **Asistente de archivos**: organizar, leer y editar archivos, y la visión para imágenes. No carga nada de Blender.
 - **Asistente de Blender**: su propia pestaña, con su prompt de rigging, sus herramientas (las de Blender, buscar `.blend` con `list_dir`/`search` y el plan), su conversación, su plan y su voz. No carga las reglas de organizar archivos, así que gasta menos contexto y el modelo se confunde menos.
-- El atajo global `--talk` va a la pestaña de asistente que tengas abierta (a la de archivos si estás en Servidor).
+- El atajo global `--talk` va a la pestaña de asistente que tengas abierta; desde **Servidor** u **Órdenes**, a las órdenes rápidas.
+
+### Pestaña Órdenes (órdenes rápidas, estilo Siri)
+- Órdenes cortas que se ejecutan **al momento y sin plan**, porque son de poco riesgo y reversibles:
+  - **Apps**: «abre la calculadora», «ábreme el editor de texto», «lanza Spotify», «abre otra terminal». Se buscan entre las apps instaladas (`.desktop` del sistema, del usuario, flatpak y snap; las `NoDisplay`/`Hidden` no cuentan) por su nombre en español o inglés, nombre genérico y palabras clave, con tolerancia a errores de dictado («calculadra»). Si la app ya tiene una ventana abierta, **se trae al frente** en vez de abrir otra (salvo «otra»/«nueva»).
+  - **Apps por defecto**: «el navegador», «el editor de texto» / «bloc de notas», «el explorador de archivos» y «la terminal» abren la que tengas definida en el sistema (`xdg-settings`, `xdg-mime` para `text/plain` e `inode/directory`, y el terminal de Cinnamon en `gsettings`).
+  - **Webs**: «pon YouTube Music», «abre el correo», «abre github punto com». Lista de sitios de serie (YouTube Music, YouTube, Google, Brave Search, Gmail, Maps, Traductor, Drive, Calendar, Wikipedia, GitHub, manual de Blender, Twitch, WhatsApp) y los tuyos con **Sitios…**.
+  - **Búsquedas**: «busca lofi en YouTube Music», «ponme música de Queen», «reproduce Bohemian Rhapsody», «pon tutoriales de rigging en YouTube», «busca bendy bones» (Google; se cambia con `commands.search` en `config.json`).
+  - **Música**: «pausa», «continúa», «siguiente canción», «la anterior» (`playerctl`, MPRIS; funciona con YouTube Music en Brave/Chromium/Firefox).
+  - **Volumen**: «sube/baja el volumen», «silencia», «activa el sonido», «volumen al 30» (`wpctl` o `pactl`, sin pasar del 100 %).
+  - **Cerrar**: «cierra la calculadora» (cierre normal con `wmctrl`: si hay algo sin guardar, la app pregunta).
+  - «Abre Blender» usa el botón **Abrir Blender** de su pestaña (aislado si lo tienes activado).
+- **Navegador por defecto**: las webs se abren en el que tengas definido en el sistema (p. ej. Brave Origin). Si ya está abierto, la página sale en una **pestaña nueva de su ventana** (se le pasa la URL al propio navegador, nunca con `--new-window`) y se trae la ventana al frente. Si no hay navegador por defecto, `xdg-open`.
+- **Camino rápido sin modelo**: reglas en español que quitan cortesías y relleno («oye», «por favor», «¿puedes…?»). Responde al instante, también con el servidor parado.
+- **Modelo de respaldo**: si la frase no encaja y el servidor está listo, el modelo elige **una** acción de una lista cerrada (abrir app, abrir sitio, buscar, música, volumen, cerrar o «ninguna») con un esquema JSON. El código lo vuelve a comprobar: solo apps instaladas y sitios de la lista, nunca comandos ni URL inventadas. Lo que no es una orden se lo dice en una frase («eso pídeselo al asistente de archivos»).
+- **En las pestañas de asistente** (casilla **⚡ Órdenes rápidas**): lo que es claramente una orden se ejecuta al momento y sale en el chat con ⚡; lo demás va al asistente como siempre. No se cogen frases con archivos o rutas («abre rig.py», «abre ~/Descargas») ni búsquedas sin sitio («busca fotos de perros»), que siguen siendo del asistente.
+- **Voz**: 🎤 en la pestaña (usa la voz configurada en el asistente de archivos) y el atajo `--talk`. La respuesta se lee con Piper según «Cuándo leer».
+- **Atajos de teclado**: `nemotron-manager --do "pon YouTube Music"`. Con la app abierta se envía a la pestaña Órdenes; con la app cerrada se ejecuta directamente (reglas, y el modelo si el servidor está en marcha) y el resultado sale por la terminal.
+- Opcionales: `wmctrl` (traer al frente y cerrar ventanas) y `playerctl` (música). El instalador ofrece instalarlos y la pestaña avisa si faltan.
 
 ### Pestaña Asistente de archivos
 - Chat con el modelo mediante *tool calling* (API compatible con OpenAI de `llama-server`).
@@ -172,7 +190,7 @@ Tener un asistente de IA propio, privado y local que:
 - En modo voz, el modelo no razona, responde con frases cortas y sin Markdown, y no lee rutas completas. Al escribir mantiene su formato normal (el que ves en el chat) y la lectura lo adapta.
 - Limpieza del texto antes de leerlo: Markdown, emojis, rutas reducidas al nombre final, bloques de código y tablas sustituidos por un aviso («Te dejo el código / una tabla en el chat»). Si el razonamiento llega dentro del texto (`<think>`), no se lee.
 - Botón **Callar**. Ponerse a hablar o enviar un mensaje nuevo también interrumpe la lectura.
-- **Atajo global**: `nemotron-manager --talk` (una pulsación para empezar y otra para terminar).
+- **Atajo global**: `nemotron-manager --talk` (una pulsación para empezar y otra para terminar). En una pestaña de asistente, lo que es una orden rápida se ejecuta y lo demás va al asistente; en Servidor u Órdenes, todo va a las órdenes.
 - El audio se comprueba antes en un proceso aparte: si falla, la voz se desactiva y el resto de la app sigue funcionando.
 
 ## Arquitectura
@@ -194,6 +212,9 @@ blender_bridge/       Extensión de Blender «Nemotron Bridge» (manifest + __in
 blender_docs/         Documentación de Blender (API + manual, 28 MB) y su buscador (Blender Lab MCP)
 LICENSE, NOTICE.md    GPL-3.0-or-later y componentes de terceros
 nm_voice.py           Grabación, Whisper, Piper, reproducción, troceado en frases
+nm_commands.py        Órdenes rápidas: apps .desktop, navegador por defecto, sitios, música,
+                      volumen, reglas en español y modelo de respaldo. Sin Qt.
+nm_commands_tab.py    Pestaña Órdenes y camino rápido para las pestañas de asistente
 install.sh            Instalación para el usuario actual (venv propio)
 tests/                Pruebas pytest (archivos, extracción, descargas, motor, agente)
 ```
@@ -234,7 +255,7 @@ El instalador:
 2. Crea un **entorno virtual propio** en `~/.local/share/nemotron-manager/venv/`. No toca el Python del sistema (ya no usa `--break-system-packages`).
 3. Instala PySide6 en el entorno virtual.
 4. Ofrece instalar el soporte de voz (`faster-whisper` y `piper-tts`, unos 300 MB).
-5. Comprueba que esté `libxcb-cursor0` (Qt la necesita en X11) y ofrece instalarla.
+5. Comprueba que esté `libxcb-cursor0` (Qt la necesita en X11) y ofrece instalarla. También ofrece `wmctrl` y `playerctl` para las órdenes rápidas (opcionales).
 6. Copia la app a `~/.local/share/nemotron-manager/app/`.
 7. Crea el lanzador `~/.local/bin/nemotron-manager` y la entrada del menú; los errores de arranque se guardan en `app.log` y se avisa con una notificación.
 8. Comprueba que la app importa bien.
@@ -253,11 +274,19 @@ Después, la primera vez que se abre la app:
 - **Revisar el plan**: desmarcar lo que no se quiera, ver los *diffs* con doble clic y pulsar **Aplicar**.
 - **Deshacer** la última tanda si algo no ha quedado bien.
 - **Voz**: mantener pulsado 🎤 mientras se habla, o usar el atajo global.
+- **Órdenes rápidas**: en la pestaña Órdenes, por voz o desde cualquier asistente: *"abre la calculadora"*, *"pon YouTube Music"*, *"busca lofi en YouTube Music"*, *"pausa la música"*, *"sube el volumen"*.
 
 Atajo global en Cinnamon (*Teclado → Atajos → Atajos personalizados*):
 
 ```
 /home/<usuario>/.local/bin/nemotron-manager --talk
+```
+
+Atajos para órdenes concretas (sin hablar):
+
+```
+/home/<usuario>/.local/bin/nemotron-manager --do "pon YouTube Music"
+/home/<usuario>/.local/bin/nemotron-manager --do "pausa la música"
 ```
 
 ## Rutas y archivos
@@ -367,7 +396,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 215 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 295 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -392,6 +421,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Modo autónomo sin interrupciones: un script solo `bpy` propuesto se ejecuta en el acto (y va al plan si Blender no está aislado), el resultado de un script que falla no se confunde con un fallo de la herramienta, prompt autónomo sin las reglas contradictorias y aviso de plan inventado. Con `bpy`: la receta del prompt (un hueso por vértice partiendo del cubo en modo edición) funciona en modo vigilado.
 - Flujo de aprobación: «sí» y variantes (y lo que no lo es), «sí» en el chat aplica el plan y un script fallido vuelve al modelo con el traceback, «sí» sin nada pendiente va al modelo; operadores inexistentes rechazados al proponer (con parecidos) y sin comprobar si Blender no está conectado. Con `bpy`: `ops_exist`, `blender_api` sin distinguir mayúsculas y sin clases de operadores entre los parecidos.
 - Documentación de Blender: búsqueda en el manual y en la API, lectura de un resultado entero, consultas solo con palabras vacías, ámbito no válido, identificadores (atributo dentro de una clase, método de `mathutils`, página recortada, listado de `bpy.types.*` recortado, inexistentes), sin `docutils` y la herramienta `blender_docs`. Con `bpy`: elección del área para las capturas.
+- Órdenes rápidas (con `.desktop` de prueba y un ejecutor simulado): índice con prioridad de XDG y apps ocultas, Exec con códigos de campo y flatpak (`@@u`), abrir apps por nombre en español e inglés, genérico y errores de dictado, apps por defecto (navegador, editor de texto, archivos, terminal), «otra terminal», webs y dominios dictados («github punto com»), búsquedas (YouTube Music, YouTube, Google), música, volumen (wpctl y pactl), cerrar, sitios propios (y rechazo de los que no son http/https), frases que no son órdenes (archivos, rutas, tareas del asistente); **pestaña nueva con el navegador abierto** (sin `--new-window` y trayendo la ventana al frente), abrirlo si está cerrado, `xdg-open` sin navegador por defecto, app abierta traída al frente; respuestas del modelo validadas (apps o sitios inventados, comandos, JSON roto) y petición con esquema; en la ventana: la pestaña de archivos ejecuta las órdenes y pasa lo demás, voz hacia Órdenes, «abre Blender», orden por el modelo, `--talk` según la pestaña y `--do`.
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
 
 ```bash
@@ -400,6 +430,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 ```
 
 **Pendiente en el equipo real:**
+- **Órdenes rápidas en tu torre**: que `xdg-settings` devuelva Brave Origin, la pestaña nueva en la ventana abierta y traerla al frente con `wmctrl` (Cinnamon puede marcarla como «pide atención» en vez de subirla), `playerctl` con YouTube Music en Brave, los nombres reales de tus apps en Mint (Calculadora, Editor de textos…) y el modelo de respaldo con Nemotron y Qwen.
 - **Blender aislado en tu torre**: el perfil de AppArmor, la GPU NVIDIA dentro de `bwrap` (si fallara, puede hacer falta el `/proc` del sistema), X11, abrir y guardar en las carpetas permitidas, y el modo autónomo con una tarea real de rigging.
 - **Blender 5.2 con interfaz**: capturas por área y `clean=true` (`render.opengl` necesita pantalla), instalar desde la app en tu directorio de scripts, autoconexión al abrir, `screenshot_area` para `blender_look` (sin pantalla no se puede probar), operadores que dependen de la vista 3D, Ctrl+Z tras un script, y lo bien que escribe `bpy` el modelo local con tus rigs.
 - **Visión real**: Qwen3.5 4B/9B con su `mmproj` en la torre y el portátil (VRAM, segundos por imagen, acierto con animales), que el motor actual acepte `response_format` con imágenes y que `/props` informe de `modalities`. Hay avisos de que en `llama-server` la codificación de imágenes puede ir muy lenta con proyectores BF16: por eso se prefiere F16.
@@ -410,6 +441,13 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
+
+### 1.11
+- **Órdenes rápidas** (pestaña **Órdenes**): abrir apps y webs, buscar, música, volumen y cerrar ventanas, estilo Siri. Reglas en español sin modelo y, si no encajan, el modelo elige una acción de una lista cerrada.
+- Las webs van al navegador por defecto del sistema; con el navegador abierto, en una pestaña nueva de su ventana.
+- En las pestañas de asistente, lo que es claramente una orden se ejecuta al momento (⚡); `--talk` desde Servidor u Órdenes va a las órdenes.
+- `nemotron-manager --do "orden"` para atajos de teclado (funciona también con la app cerrada).
+- El instalador ofrece `wmctrl` y `playerctl`.
 
 ### 1.10.1
 - Modo autónomo: ya no pide confirmación en cada paso; si lo hace, la app le dice que siga (hasta 3 veces por tarea).
@@ -519,6 +557,9 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 - [ ] Probar el puente de Blender con la interfaz real y añadir consultas que hagan falta (drivers, pesos de un vértice, acciones).
 - [ ] Probar la visión real y ajustar el tamaño de imagen (768 px) según velocidad y acierto.
 - [ ] Desinstalador (`install.sh --uninstall`).
+- [ ] Órdenes: reproducir una canción concreta (hoy abre la búsqueda; haría falta automatizar el navegador).
+- [ ] Órdenes: abrir carpetas («abre Descargas»), temporizadores y recordatorios.
+- [ ] Palabra de activación local (openWakeWord) para las órdenes sin pulsar nada.
 
 ---
 

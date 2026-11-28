@@ -1,0 +1,249 @@
+"""
+Pestaña Órdenes: órdenes rápidas estilo Siri (abrir apps y webs, música, volumen).
+
+- Camino rápido por reglas (nm_commands) y, si no encaja y el servidor está listo,
+  el modelo elige una acción de una lista cerrada.
+- Voz: el botón 🎤 de esta pestaña y el atajo global `--talk` (desde Servidor u Órdenes)
+  mandan lo dicho aquí. Desde las pestañas de asistente, lo que es claramente una orden
+  se ejecuta al momento y lo demás va al asistente.
+- `nemotron-manager --do "pon YouTube Music"` para atajos de teclado.
+"""
+import html
+import json
+import shutil
+import urllib.error
+
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
+                               QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+                               QTextBrowser, QVBoxLayout, QWidget)
+
+from nm_common import save_config
+from nm_commands import CommandEngine, looks_like_file
+
+TOOLS_HINT = {"wmctrl": "traer ventanas al frente y cerrarlas",
+              "playerctl": "pausar, reanudar y cambiar de canción"}
+
+
+def missing_tools() -> list[str]:
+    return [t for t in TOOLS_HINT if shutil.which(t) is None]
+
+
+class ModelWorker(QThread):
+    done = Signal(object, str)            # Action | None, error
+
+    def __init__(self, engine, text, url, sampling, parent=None):
+        super().__init__(parent)
+        self.engine, self.text, self.url, self.sampling = engine, text, url, sampling
+
+    def run(self):
+        try:
+            self.done.emit(self.engine.plan_with_model(self.text, self.url, self.sampling), "")
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            self.done.emit(None, str(e))
+
+
+class SitesDialog(QDialog):
+    def __init__(self, sites: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Sitios propios")
+        self.resize(620, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            "Sitios que se suman a los de serie (JSON). Ejemplo:<br><code>"
+            "{\"sketchfab\": {\"name\": \"Sketchfab\", \"url\": \"https://sketchfab.com\", "
+            "\"search\": \"https://sketchfab.com/search?q={q}\", "
+            "\"aliases\": [\"sketchfab\"]}}</code><br>Solo se aceptan direcciones https/http."))
+        self.edit = QPlainTextEdit(json.dumps(sites, indent=2, ensure_ascii=False))
+        lay.addWidget(self.edit, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.value = sites
+
+    def _ok(self):
+        try:
+            v = json.loads(self.edit.toPlainText() or "{}")
+            if not isinstance(v, dict):
+                raise ValueError("tiene que ser un objeto {…}")
+        except (json.JSONDecodeError, ValueError) as e:
+            QMessageBox.warning(self, "Sitios", f"JSON no válido: {e}")
+            return
+        self.value = v
+        self.accept()
+
+
+class CommandsTab(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.cfg = win.cfg
+        self.engine = CommandEngine(self.cfg)
+        self.worker = None
+        self._pending_voice = False
+        self._pending_speaker = None
+        self._build_ui()
+        self.refresh_info()
+
+    # ------------------------------------------------------------ UI
+    def _build_ui(self):
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.enabled_chk = QCheckBox("⚡ Órdenes rápidas", checked=self.enabled)
+        self.enabled_chk.setToolTip(
+            "Activadas: en las pestañas de asistente, lo que es claramente una orden\n"
+            "(«abre la calculadora», «pon YouTube Music», «pausa la música») se ejecuta\n"
+            "al momento en vez de ir al modelo.")
+        self.enabled_chk.toggled.connect(self._toggle)
+        self.info = QLabel()
+        self.info.setStyleSheet("color:#888")
+        sites_btn = QPushButton("Sitios…")
+        sites_btn.clicked.connect(self._edit_sites)
+        reload_btn = QPushButton("⟳ Apps")
+        reload_btn.setToolTip("Volver a leer las apps instaladas y el navegador por defecto")
+        reload_btn.clicked.connect(lambda: self.refresh_info(force=True))
+        top.addWidget(self.enabled_chk)
+        top.addWidget(self.info, 1)
+        top.addWidget(sites_btn)
+        top.addWidget(reload_btn)
+        lay.addLayout(top)
+        self.warn = QLabel()
+        self.warn.setStyleSheet("color:#d9a400")
+        self.warn.setWordWrap(True)
+        lay.addWidget(self.warn)
+
+        self.log = QTextBrowser()
+        self.log.setOpenExternalLinks(False)
+        self.log.setHtml(
+            "<p style='color:#888'><i>Ejemplos: «abre la calculadora», «abre el editor de "
+            "texto», «pon YouTube Music», «busca lofi en YouTube Music», «ponme música de "
+            "Queen», «pausa la música», «siguiente canción», «sube el volumen», «volumen al "
+            "30», «cierra la calculadora», «abre github punto com».<br>Si no es una orden que "
+            "conozca y el servidor está listo, decide el modelo (solo entre estas acciones)."
+            "</i></p>")
+        lay.addWidget(self.log, 1)
+
+        row = QHBoxLayout()
+        self.talk_btn = QPushButton("🎤")
+        self.talk_btn.setToolTip("Mantén pulsado mientras hablas (usa la voz configurada en "
+                                 "el asistente de archivos)")
+        self.talk_btn.pressed.connect(lambda: self.win.assistant.start_talk(target="commands"))
+        self.talk_btn.released.connect(self.win.assistant.stop_talk)
+        self.input = QLineEdit(placeholderText="Escribe una orden y pulsa Intro…")
+        self.input.returnPressed.connect(self._send)
+        send = QPushButton("Ejecutar")
+        send.clicked.connect(self._send)
+        row.addWidget(self.talk_btn)
+        row.addWidget(self.input, 1)
+        row.addWidget(send)
+        lay.addLayout(row)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.cfg.setdefault("commands", {}).get("enabled", True))
+
+    def _toggle(self, on: bool):
+        self.cfg["commands"]["enabled"] = on
+        save_config(self.cfg)
+
+    def refresh_info(self, force: bool = False):
+        self.engine.index.load(force=force)
+        br = self.engine.default_app("browser")
+        self.info.setText(f"Navegador por defecto: {br.name if br else '— (se usará xdg-open)'}"
+                          f" · {len(self.engine.index.apps)} apps")
+        miss = missing_tools()
+        self.warn.setText("Para " + " y ".join(TOOLS_HINT[t] for t in miss) +
+                          " hace falta: sudo apt install " + " ".join(miss) if miss else "")
+        self.warn.setVisible(bool(miss))
+        talk = getattr(self.win.assistant, "talk_btn", None)
+        self.talk_btn.setEnabled(bool(talk and talk.isEnabled()))
+
+    def _edit_sites(self):
+        d = SitesDialog(self.cfg["commands"].get("sites", {}), self)
+        if d.exec():
+            self.cfg["commands"]["sites"] = d.value
+            save_config(self.cfg)
+
+    def _line(self, who: str, text: str, color: str = ""):
+        t = html.escape(text)
+        style = f" style='color:{color}'" if color else ""
+        self.log.append(f"<p{style}><b>{who}</b> {t}</p>")
+        self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
+
+    def _send(self):
+        text = self.input.text().strip()
+        if text:
+            self.input.clear()
+            self.run(text)
+
+    # ------------------------------------------------------------ ejecutar
+    def _say(self, text: str, voice: bool, speaker=None):
+        from nm_assistant import speak_mode, wants_speech
+        if not wants_speech(speak_mode(self.cfg.get("voice", {})), voice):
+            return
+        sp = speaker() if callable(speaker) else speaker
+        if sp is None:
+            sp = self.win.assistant._ensure_speaker()
+        if sp:
+            sp.say(text)
+
+    def _do(self, action, voice: bool, speaker=None) -> str:
+        if action.kind == "blender":
+            self.win.blender_assistant.open_blender()
+            msg = "Abriendo Blender."
+            ok = True
+        else:
+            r = self.engine.execute(action)
+            msg, ok = r.message, r.ok
+        tag = " (modelo)" if action.source == "model" else ""
+        self._line("⚡" if ok else "⚠", msg + tag, "" if ok else "#d73a49")
+        self._say(msg, voice, speaker)
+        return msg
+
+    def run(self, text: str, voice: bool = False, speaker=None):
+        """Orden completa: reglas y, si no encaja, el modelo."""
+        self._line("🎤 Tú:" if voice else "Tú:", text)
+        if not self.enabled:
+            self._line("⚠", "Las órdenes rápidas están desactivadas.", "#d73a49")
+            return
+        action = self.engine.plan(text)
+        if action:
+            self._do(action, voice, speaker)
+            return
+        if looks_like_file(text):
+            self._line("⚠", "Eso parece un archivo: pídeselo al asistente de archivos.",
+                       "#d73a49")
+            return
+        if not self.win.server_ready():
+            msg = ("No es una orden que conozca. Con el servidor arrancado, el modelo puede "
+                   "interpretar órdenes más libres.")
+            self._line("⚠", msg, "#d73a49")
+            self._say("No te he entendido.", voice, speaker)
+            return
+        if self.worker and self.worker.isRunning():
+            return
+        self._line("…", "Lo interpreta el modelo…", "#888")
+        self._pending_voice, self._pending_speaker = voice, speaker
+        self.worker = ModelWorker(self.engine, text, self.win.api_url() + "/chat/completions",
+                                  self.win.sampling_params(False), self)
+        self.worker.done.connect(self._model_done)
+        self.worker.start()
+
+    def _model_done(self, action, err: str):
+        voice, speaker = self._pending_voice, self._pending_speaker
+        if err or action is None:
+            self._line("⚠", f"El modelo no ha respondido: {err}", "#d73a49")
+            return
+        self._do(action, voice, speaker)
+
+    def try_fast(self, text: str, voice: bool = False, speaker=None) -> str | None:
+        """Para las pestañas de asistente: si es claramente una orden, la ejecuta y devuelve
+        el mensaje; si no, None y el texto sigue hacia el asistente."""
+        if not self.enabled:
+            return None
+        action = self.engine.plan(text)
+        if not action or (action.kind == "search" and not action.explicit):
+            return None
+        self._line("🎤 Tú:" if voice else "Tú:", text)
+        return self._do(action, voice, speaker)

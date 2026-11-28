@@ -1240,17 +1240,19 @@ class AssistantTab(QWidget):
         title = self.win.windowTitle().split(" · ")[0]
         self.win.setWindowTitle(f"{title} · {text}" if text else title)
 
-    def toggle_talk(self):
-        """Para el atajo global: pulsar para empezar, pulsar para terminar."""
+    def toggle_talk(self, target: str | None = None):
+        """Para el atajo global: pulsar para empezar, pulsar para terminar.
+        target="commands": lo dicho va a la pestaña Órdenes, no a este asistente."""
         if self.recorder.active:
             self.stop_talk()
         else:
-            self.start_talk()
+            self.start_talk(target)
 
-    def start_talk(self):
+    def start_talk(self, target: str | None = None):
         if self.recorder.active or not self.talk_btn.isEnabled():
             return
-        if self.worker and self.worker.isRunning():
+        self._talk_target = target
+        if target is None and self.worker and self.worker.isRunning():
             self._set_voice_status("Espera a que termine la respuesta…")
             return
         self.stop_speaking()                     # hablar interrumpe al asistente
@@ -1281,9 +1283,17 @@ class AssistantTab(QWidget):
         self.stt_worker.start()
 
     def _on_transcribed(self, text: str):
+        target, self._talk_target = getattr(self, "_talk_target", None), None
         if not text:
             self._set_voice_status("No te he entendido")
             QTimer.singleShot(2000, lambda: self._set_voice_status(""))
+            return
+        cmds = getattr(self.win, "commands", None)
+        if cmds is not None and target == "commands":
+            self._set_voice_status("")
+            cmds.run(text, voice=True, speaker=self._ensure_speaker)
+            return
+        if cmds is not None and self._fast_command(text, voice=True):
             return
         self._set_voice_status("Pensando…")
         self.input.setText(text)
@@ -1345,7 +1355,25 @@ class AssistantTab(QWidget):
             self._chat("user", ("🎤 " if voice else "") + text)
             self.input.clear()
             return self.apply()
+        if not voice and self._fast_command(text):
+            return
         self._start_turn(text, voice=voice)
+
+    def _fast_command(self, text: str, voice: bool = False) -> bool:
+        """Órdenes rápidas («abre la calculadora», «pon YouTube Music»): se ejecutan al
+        momento sin pasar por el modelo."""
+        cmds = getattr(self.win, "commands", None)
+        if cmds is None or (self.worker and self.worker.isRunning()):
+            return False
+        self.stop_speaking()
+        msg = cmds.try_fast(text, voice=voice, speaker=self._ensure_speaker)
+        if msg is None:
+            return False
+        self._chat("user", ("🎤 " if voice else "") + text)
+        self._chat("info", "⚡ " + msg)
+        self.input.clear()
+        self._set_voice_status("")
+        return True
 
     def _start_turn(self, text: str, voice: bool = False, shown: str | None = None):
         """Envía `text` al modelo. `shown` es lo que se ve en el chat (None = el texto)."""
