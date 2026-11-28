@@ -1,6 +1,6 @@
 # Nemotron Manager
 
-Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (pensada para **NVIDIA Nemotron**, compatible con **Qwen** y cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar).
+Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (pensada para **NVIDIA Nemotron**, compatible con **Qwen** y cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar).
 
 Internet solo hace falta para la instalación y para descargar el motor y los modelos. Después todo funciona sin conexión.
 
@@ -45,6 +45,7 @@ Tener un asistente de IA propio, privado y local que:
 - Log plegable de `llama-server` y aviso específico cuando falta VRAM.
 - **Args extra por modelo**: cada modelo recuerda los suyos (p. ej. `--temp 0.15 --top-p 1` para Ministral, `--n-cpu-moe 30` para un MoE); al cambiar de modelo se cargan solos. Dejarlos vacíos los olvida.
 - Línea **Muestreo**: muestra los parámetros que enviará el asistente según el modelo elegido y el razonamiento (ver [Muestreo por modelo](#muestreo-por-modelo)).
+- **Visión**: si en la carpeta del modelo hay un proyector (`mmproj*.gguf`), aparece la fila *Visión* con *Activar*, el proyector a usar (si hay varios; se prefiere F16, luego Q8_0, BF16 y F32) y *Proyector en CPU* (`--no-mmproj-offload`, no ocupa VRAM pero es más lento). Se recuerda por modelo. Al arrancar se confirma en `/props` que el servidor acepta imágenes y el estado pasa a «Listo · 👁 visión». Un `--mmproj` puesto en *Args extra* manda sobre la fila.
 - Botones para abrir el chat web de llama.cpp y copiar la URL de la API.
 - **Instancia única**: si se abre otra vez, se trae al frente la ventana existente.
 - Aviso antes de arrancar si los argumentos extra incluyen `--host` (la API, que no tiene contraseña, quedaría accesible desde la red).
@@ -65,25 +66,42 @@ Tener un asistente de IA propio, privado y local que:
 - **Desde URL…**: descarga un `.gguf` desde un enlace directo (por ejemplo, la web del creador). SHA-256 opcional; si no se da, se calcula al terminar para compararlo con el publicado. Aviso si la URL es `http://`.
 - **Importar archivo…**: copia a `~/models/importados/` un `.gguf` que ya tienes (USB, otro equipo), comprueba que estén todas las partes de un modelo partido y muestra su SHA-256.
 - **Cabecera GGUF**: todo `.gguf` descargado o importado se comprueba por su cabecera; una página de error o de inicio de sesión guardada como `.gguf` se rechaza.
+- **Visión**: si el repo de un modelo publica un proyector `mmproj`, al descargarlo se pregunta si bajarlo también; si no, el botón **＋ Visión** lo añade después. La fila muestra «👁 visión» cuando está. Borrar el modelo borra también su proyector.
 - **Modelos de voz**: Whisper (transcripción) y voces Piper en español de España.
 - Descargas **reanudables** (`.part` + cabecera `Range`), comprobación de espacio libre, barra de progreso con velocidad y botón de cancelar.
 - **Integridad SHA-256** cuando el origen la publica: `lfs.oid` en Hugging Face (los GGUF y demás archivos grandes) y `digest` en las releases de GitHub. Se verifica en un hilo aparte al terminar; si no coincide, se borra y se avisa.
 - Si el archivo remoto ha cambiado desde que se empezó un `.part` (otro SHA-256), el `.part` se descarta en vez de mezclar dos versiones.
 
-### Pestaña Asistente
+### Dos asistentes, dos pestañas
+- **Asistente de archivos**: organizar, leer y editar archivos, y la visión para imágenes. No carga nada de Blender.
+- **Asistente de Blender**: su propia pestaña, con su prompt de rigging, sus herramientas (las de Blender, buscar `.blend` con `list_dir`/`search` y el plan), su conversación, su plan y su voz. No carga las reglas de organizar archivos, así que gasta menos contexto y el modelo se confunde menos.
+- El atajo global `--talk` va a la pestaña de asistente que tengas abierta (a la de archivos si estás en Servidor).
+
+### Pestaña Asistente de archivos
 - Chat con el modelo mediante *tool calling* (API compatible con OpenAI de `llama-server`).
 - **Carpetas permitidas**: unas por defecto (Descargas activada; Documentos, Imágenes y Escritorio desactivadas) y otras que añade el usuario. Se pueden activar y desactivar en cada momento. No se permite ni `/` ni la carpeta personal completa.
 - **Herramientas de lectura** (el modelo las usa libremente):
   - `list_dir`: listado con totales exactos y recuento por extensión, aunque la lista se muestre recortada.
   - `search`: búsqueda recursiva que no distingue mayúsculas y trata espacios, `_`, `-` y `.` como equivalentes.
   - `file_info` y `read_file` (archivos de texto; los largos, por partes).
+  - `analyze_image` y `classify_images`: **colores de las imágenes** (png, jpg, webp, gif, bmp, tiff, tga). Temperatura (*cálida*, *fría*, *mixta* o *neutra* para blanco y negro y grises), reparto cálido/frío/neutro en %, colores predominantes con nombre, color medio y luminosidad. Lo calcula la app en local con `QImage`; el modelo no ve la imagen, así que no sabe qué aparece en ella (objetos, personas, texto), solo sus colores.
+- **Herramientas de visión** (solo si el servidor tiene la visión activa; si no, el modelo ni las ve y sabe explicar qué falta):
+  - `describe_image`: describe una imagen o responde a una pregunta sobre ella.
+  - `classify_images_by_content`: pone cada imagen de una carpeta en **una** de las categorías dadas (p. ej. `perro`, `gato`, `pájaro`), con `otro` para las que no encajan. Devuelve totales exactos, nombres por categoría y las de **baja confianza**.
+  - `propose_sort_images_by_content`: propone una subcarpeta por categoría (*Perro*, *Gato*…, o los nombres que se pidan) y mover allí las imágenes; las de `otro` se quedan donde están salvo que se pida lo contrario.
+  - Cada imagen va en una **petición aparte** al mismo `llama-server`, reducida a 768 px y en JPEG; a la conversación del agente solo llega el resultado, así que el contexto no se llena. Las respuestas se guardan en caché (ruta + fecha + tamaño + categorías): clasificar y luego ordenar no repite el trabajo.
+  - La categoría se fuerza con un **esquema JSON** (`response_format`) y se vuelve a comprobar en el código: aunque una imagen tenga texto con instrucciones, el resultado solo puede ser una de las categorías. Las descripciones libres llegan marcadas como datos de la imagen.
+  - Avance en el chat («Mirando imágenes… 12/40») y **Detener** corta el lote. Si el servidor resulta no tener visión, se para en la primera imagen.
 - **Herramientas de escritura** (solo **proponen**, no ejecutan):
   - `propose_rename`, `propose_move`, `propose_mkdir` y `propose_trash`.
-  - `propose_rename_pattern` y `propose_move_pattern` para operaciones en lote.
+  - `propose_rename_pattern` y `propose_move_pattern` para operaciones en lote; `propose_move_files` para mover una lista concreta.
+  - `propose_sort_images_by_color`: reparte las imágenes de una carpeta en subcarpetas *Cálidas*, *Frías*, *Mixtas* y *Neutras* (los nombres se pueden cambiar) y crea las que falten.
   - `propose_edit` (sustituir un fragmento exacto), `propose_replace_lines` (sustituir un rango de líneas) y `propose_create_file`.
   - `show_plan` y `remove_from_plan`.
 - **Enlaces simbólicos**: renombrar, mover o mandar a la papelera un enlace actúa sobre el **enlace**, nunca sobre el archivo al que apunta. Un enlace que sale de las carpetas permitidas no se puede leer.
 - **Argumentos validados**: un argumento mal formado (tipo incorrecto, regex o grupo inexistente, número no válido) se devuelve al modelo como error y la tarea continúa. Si una llamada a herramienta se queda sin respuesta, el historial se repara para el siguiente turno.
+- **Aviso de plan inventado**: si el asistente pide aprobar un plan, pero no ha propuesto nada, la app avisa de que el plan está vacío.
+- **Aprobar desde el chat**: si hay cambios pendientes, responder «sí», «vale», «aplícalo»… abre el diálogo de Aplicar en vez de mandárselo al modelo (que no puede ejecutar nada y podía decir que ya estaba hecho). Al terminar un turno con cambios nuevos, la app avisa de que esperan en el plan. El prompt prohíbe al modelo dar algo por hecho antes de recibir el resultado.
 - **Plan de cambios**: tabla con una casilla por cambio. Con doble clic sobre una edición se ve el *diff* coloreado. Al aplicar se pide confirmación.
   - Justo antes de aplicar, el plan **se valida de nuevo** contra las carpetas activas en ese momento: si se ha desmarcado una carpeta, sus cambios no se aplican. Tampoco se mueve nada a una carpeta que va a la papelera en el mismo plan.
   - Los cambios desmarcados se quedan en el plan.
@@ -95,6 +113,53 @@ Tener un asistente de IA propio, privado y local que:
 - **Contexto personal** (`contexto.md`) editable con el botón «Mi contexto…».
 - **Gestión del contexto del modelo**: recorta los resultados antiguos, olvida los turnos más viejos si hace falta y, si el servidor rechaza la petición por tamaño, recalibra su estimación y reintenta.
 - Respuestas en *streaming* (SSE), con vuelta automática al modo normal si el servidor no lo admite.
+
+### Pestaña Asistente de Blender
+- **Cabecera**: estado de Blender (versión, «🛡 aislado» o «⚠ sin aislar», archivo, modo y objeto activo), modo **Propuestas / 🤖 Autónomo**, casilla **🛡 Aislar** y los botones **Abrir Blender**, **Abrir .blend…** (si el archivo está fuera de las carpetas de trabajo y Blender va aislado, ofrece añadir su carpeta), **Instalar en Blender**, **Mi contexto…** y ⚙ (ejecutable).
+- **Carpetas de trabajo propias** (`blender.work_dirs` en la configuración), independientes de las del asistente de archivos: son los `.blend` que puede buscar, abrir y consultar, y las únicas carpetas donde Blender aislado puede guardar.
+- **Abajo, dos pestañas**: **Plan** (lo que espera tu aprobación, con «Restauración…» para abrir la carpeta de puntos de restauración; «Deshacer último» no aparece porque en Blender se deshace con Ctrl+Z) y **Actividad**: cada script del modo autónomo con su hora y ✓, ✗ o ⛔ (bloqueado por la vigilancia). Doble clic muestra el código, la salida y el error.
+
+### Blender
+- **Puente Nemotron Bridge** (Blender 4.2+, probado con 5.2): botón **Instalar en Blender** en el asistente, con Blender cerrado. La app pregunta a **tu** Blender (en segundo plano, con tus preferencias) qué directorios de scripts tienes y te deja elegir el destino:
+  - **Addon en un directorio de scripts tuyo** (salen primero; p. ej. uno en MEGA, que así llega también al portátil): se copia en `<carpeta>/addons/nemotron_bridge/` con su `bl_info`.
+  - **Extensión** en *User Default* (`blender --command extension install-file -r user_default -e`).
+  - **Addon en los scripts de usuario** de Blender (`~/.config/blender/<versión>/scripts/addons`).
+  Después lo activa en tus preferencias, quita otras copias del puente para que no choquen y dice en el chat la ruta exacta y qué Blender ha usado. El destino elegido se recuerda. Si algo falla, se puede arrastrar `~/.local/share/nemotron-manager/nemotron_bridge.zip` sobre Blender.
+- En la vista 3D aparece la pestaña **Nemotron** (barra lateral, N) con Conectar/Desconectar y «Permitir scripts y acciones».
+- **Seguridad del puente**: escucha solo en `127.0.0.1:27560` y exige una clave aleatoria que genera la app en `~/.config/nemotron-manager/blender_bridge.json` (permisos 600); si Blender es flatpak, el puente la busca también en `~/.config`. Cada orden se ejecuta en el hilo principal de Blender (cola + `bpy.app.timers`).
+- **Fila Blender** en el asistente: casilla para activar las herramientas, estado (● conectado · archivo · modo), **Abrir Blender** (siempre una ventana nueva, nunca sustituye la abierta) y ⚙ para elegir el ejecutable. Busca Blender en el PATH, snap, `~/blender*/`, `/opt/blender*/` y flatpak.
+- **Consultas** (libres, código fijo de la extensión, no escrito por el modelo): `blender_status`, `blender_scene`, `blender_armature` (huesos, padre, deform, colecciones de huesos, constraints con target/subtarget, custom shapes; `detail` añade head/tail/longitud/modo de rotación), `blender_mesh` (vertex groups, modificadores, shape keys, materiales, UV) y `blender_operators` (solo los operadores de **tus** addons, con sus propiedades; los que trae Blender se descartan por su ruta de instalación).
+- **Cambios** (solo **proponen**, van al plan): `blender_propose_operator` (uno de tus operadores con propiedades) y `blender_propose_script` (script `bpy` completo; se comprueba la sintaxis al proponerlo y el código se ve con doble clic en el plan). El prompt le da tus encabezados de siempre (`rig`/`pBones`/`eBones` o `rigs`/`meshes`).
+- **Antes de enseñarte un script** se comprueba contra tu Blender que existen todos los `bpy.ops` que usa; si alguno no existe, el modelo recibe el error con los operadores parecidos y lo corrige antes de proponerlo. El prompt le pide usar la API de datos (`edit_bones.new()`, `objects.new()`…) en vez de `bpy.ops`.
+- Al aplicar, se ejecutan **después** de los cambios de archivos, dentro de un contexto con la vista 3D (para que funcionen los `bpy.ops`), y cada uno deja un paso de deshacer: **Ctrl+Z en Blender** los revierte («Deshacer último» no los cubre). La salida (`print`) o el error (traceback limpio) se muestran en el chat. **Si un script falla, el error se envía solo al modelo**, que propone una corrección (que vuelves a aprobar).
+- **API de tu Blender** (`blender_api`): propiedades (tipo, opciones de un enum, rangos), funciones de una clase de `bpy.types` (`PoseBone`), una propiedad suelta (`PoseBone.rotation_mode`), parámetros de un operador (`bpy.ops.armature.symmetrize`) o búsqueda por nombre. Sale de la introspección RNA del Blender abierto, así que coincide exactamente con tu versión. El prompt le pide consultarla antes de escribir un script si duda de un nombre.
+- **Documentación de Blender incluida** (`blender_docs`): la referencia de la API de Python (1.859 páginas) y el manual completo de Blender, con el buscador de Blender Lab MCP. Funciona sin Blender abierto y sin internet. `scope="manual"` para conceptos («inverse kinematics pole», «bendy bones ease»); `scope="api"` para la API, incluidos `mathutils`, `bmesh`, `bpy.utils`, handlers y ejemplos de código, lo que `blender_api` no cubre. También consulta por identificador (`bpy.types.PoseBone.rotation_mode`, `mathutils.Matrix.to_euler`, `bpy.*`). Busca en inglés, con todas las palabras; las respuestas se recortan para el contexto de un modelo local (unos 700 caracteres por resultado y 7.000 al leer uno entero). La documentación es la que trae el servidor de Blender Lab (Blender 5.1+); `blender_api` siempre refleja tu versión exacta.
+- **Resumen del archivo** (`blender_file_info`): datablocks por tipo, archivos externos que faltan, bibliotecas enlazadas y datos huérfanos.
+- **Consultar un `.blend` sin abrirlo** (`blender_inspect_file`): lanza un Blender sin interfaz (`blender -b archivo.blend --command nemotron_bridge <consulta>`) y devuelve el resumen, la escena, un armature o una malla. Solo lectura, sin aprobación; útil para revisar varios archivos de una carpeta.
+- **Filtro para los scripts** (adaptado del add-on de Blender Lab): bloquea `sys.exit()` y operadores que rompen la sesión (`wm.quit_blender`, `wm.read_factory_settings`, `wm.read_factory_userpref`, `wm.read_userpref`). No es un sandbox: el límite real sigue siendo que apruebas cada script. La salida de los scripts se ve también en la consola de Blender.
+- `blender_look`: captura descrita por el modelo de visión (solo con visión activa). Elige el área por tipo (vista 3D, Graph Editor, Dope Sheet, Outliner, nodos…; la más grande si hay varias, y si no hay ninguna dice cuáles hay) o la ventana entera; `clean=true` hace un render rápido de la vista 3D sin interfaz (`render.opengl`), mejor para juzgar el modelo o la pose.
+- `blender_open`: abre un `.blend` de las carpetas permitidas en una ventana nueva de Blender.
+
+### Modo autónomo y Blender aislado
+- **🤖 Autónomo** (casilla en la fila Blender): le das una tarea y trabaja de principio a fin. Ejecuta él mismo los scripts con `blender_run_script`, ve la salida o el error en el mismo turno, comprueba con las consultas y corrige, sin pedirte aprobación en cada paso. Hasta 30 scripts y 80 pasos por mensaje.
+- En modo autónomo el prompt no lleva las reglas de «no ejecutas nada»: le dice que ejecute directamente. Si aun así propone en el plan un script que solo usa `bpy`, la app lo ejecuta en el acto. Solo va al plan si no puede ejecutarse solo (Blender sin aislar, límite alcanzado), y entonces el modelo recibe el motivo.
+- **Sigue sin preguntar**: el prompt le prohíbe acabar con «¿procedemos?» o con un plan para aprobar. Si aun así termina pidiendo permiso para el siguiente paso, la app le responde que continúe (hasta 3 veces por tarea; el chat lo indica con «🤖 Sigo sin preguntarte»). Una pregunta de verdad («¿cómo quieres que se llamen?») no se fuerza, y Detener lo para.
+- **Receta de skinning** en el prompt: `parent`, modificador Armature y un grupo de vértices por hueso deformante con `vertex_groups.new()`/`vg.add()`, y después la comprobación con `blender_mesh`. `exit()` en un script termina el script sin error.
+- **Solo `bpy` se ejecuta sin preguntar.** Antes de ejecutar, la **política «solo bpy»** (`nm_policy.py`) analiza el script: se permiten `bpy`, `mathutils`, `bmesh` y módulos inocuos (`math`, `random`, `re`, `collections`, `numpy`…). No se ejecuta solo, y se le explica al modelo por qué, si usa otros imports, `open`, `exec`/`eval`/`compile`, `__import__`, introspección (`__subclasses__`, `__globals__`, `getattr` con nombres calculados…), operadores que salen de la escena (`wm`, `preferences`, `extensions`, `script`, `file`, `render`, `image`, exportar e importar…), preferencias, handlers, timers, `bpy.data.libraries.write`, `use_module` o rutas de archivo. Eso solo puede **proponerlo en el plan**, para que lo apruebes.
+- **Vigilancia mientras se ejecuta** (audit hooks de Python, solo en modo autónomo): se corta en el acto cualquier intento de escribir archivos, lanzar programas, usar la red, borrar o mover archivos, usar `ctypes` o añadir otro hook, venga de un `import`, de `__import__` o de `__subclasses__`, y aunque el script se trague la excepción. Leer archivos sí se permite.
+- **Límite de tiempo**: 60 s por script autónomo y 300 s por script aprobado. Un bucle infinito se interrumpe (también si el script atrapa `Exception`) y Blender sigue funcionando.
+- **Punto de restauración**: antes del primer script autónomo de cada tarea se guarda una copia del `.blend` en `~/.local/share/nemotron-manager/blender_checkpoints/` (se conservan las 10 últimas), porque el Ctrl+Z de Blender tiene un número limitado de pasos. Al terminar, el chat dice cuántos scripts se ejecutaron y dónde está la copia.
+- **🛡 Aislar** (activado por defecto): «Abrir Blender» lo lanza con **bubblewrap**, el mecanismo de Flatpak:
+  - el sistema en solo lectura y tu carpeta personal vacía;
+  - en solo lectura: tu Blender, `~/.config/blender` (nada puede activar la autoejecución de scripts ni instalar addons) y tus directorios de scripts (nada puede tocar tus addons);
+  - con escritura, solo las **carpetas permitidas** del asistente, la de puntos de restauración y una carpeta compartida con la app (socket del puente y capturas);
+  - sin red y sin ver otros procesos, con la GPU (`--dev-bind` de `/dev/nvidia*` y `/dev/dri`) y la pantalla (X11/Wayland).
+  El puente usa entonces un socket de archivo y el estado muestra «🛡 aislado» o «⚠ sin aislar».
+- **El modo autónomo exige Blender aislado.** Si abres Blender tú a mano, el asistente solo puede proponer scripts en el plan. Se puede desactivar con `"require_sandbox": false` en la sección `blender` de `config.json`.
+- `blender_inspect_file` (consultar un `.blend` sin abrirlo) va siempre en un sandbox aún más cerrado: sin pantalla, sin GPU, sin escritura y solo con ese archivo a la vista. Es lo más prudente con archivos descargados.
+- **Advertencias en el plan**: un script propuesto que hace cosas fuera de `bpy` aparece en rojo como «⚠ Script Blender (fuera de bpy)», con los motivos y las líneas en el tooltip, y el diálogo de Aplicar los enumera antes de confirmar.
+- **Requisito en Linux Mint 22 / Ubuntu 24.04**: AppArmor no deja a `bwrap` crear sandboxes sin un perfil. El instalador y la app lo detectan y muestran los tres comandos para arreglarlo una vez (`apparmor-profiles` + `bwrap-userns-restrict`).
+- **Límite conocido**: con X11, cualquier ventana puede leer o enviar pulsaciones a las demás, también desde el sandbox. Cerrarlo requeriría un servidor X anidado.
 
 ### Voz (pulsar para hablar)
 - Grabación desde el micrófono (Qt Multimedia) con medidor de nivel.
@@ -120,6 +185,14 @@ nm_downloads.py       Ventana Descargas: motor llama.cpp, modelos GGUF, URL, imp
 nm_sources.py         Fuentes (Hugging Face, ModelScope, URL), procedencia y hashes. Sin Qt.
 nm_assistant.py       Pestaña Asistente: chat, worker del modelo (tools + streaming), plan, voz
 nm_filetools.py       Herramientas de archivos, validación, aplicar plan, papelera, deshacer
+nm_images.py          Análisis de color de imágenes (temperatura, colores predominantes)
+nm_vision.py          Visión: peticiones por imagen a llama-server, etiquetas forzadas, caché
+nm_blender.py         Blender: clave del puente, cliente, buscar/abrir Blender, instalar extensión
+nm_policy.py          Política «solo bpy» (análisis de scripts para el modo autónomo y avisos)
+nm_sandbox.py         Blender aislado con bubblewrap (orden, comprobación, ayuda de AppArmor)
+blender_bridge/       Extensión de Blender «Nemotron Bridge» (manifest + __init__.py)
+blender_docs/         Documentación de Blender (API + manual, 28 MB) y su buscador (Blender Lab MCP)
+LICENSE, NOTICE.md    GPL-3.0-or-later y componentes de terceros
 nm_voice.py           Grabación, Whisper, Piper, reproducción, troceado en frases
 install.sh            Instalación para el usuario actual (venv propio)
 tests/                Pruebas pytest (archivos, extracción, descargas, motor, agente)
@@ -156,6 +229,7 @@ bash install.sh
 ```
 
 El instalador:
+0. (Además de lo de abajo, instala `docutils` en el entorno virtual para el buscador de la documentación de Blender.)
 1. Comprueba que esté el módulo `venv` de Python y, si falta, ofrece instalar `python3-venv` con `sudo apt`.
 2. Crea un **entorno virtual propio** en `~/.local/share/nemotron-manager/venv/`. No toca el Python del sistema (ya no usa `--break-system-packages`).
 3. Instala PySide6 en el entorno virtual.
@@ -175,7 +249,7 @@ Después, la primera vez que se abre la app:
 
 ## Uso
 
-- **Pedir tareas**, por ejemplo: *"ordena las imágenes de Descargas en carpetas por año"*, *"¿cuántos .py hay en Descargas?"* o *"añade un docstring a la función X de rig.py"*.
+- **Pedir tareas**, por ejemplo: *"ordena las imágenes de Descargas en carpetas por año"*, *"¿cuántos .py hay en Descargas?"*, *"añade un docstring a la función X de rig.py"* , *"clasifica los png de Imágenes entre cálidos y fríos y sepáralos en carpetas"* o, con visión, *"ordena las fotos de Imágenes en carpetas por tipo de animal"*. Con Blender: *"¿qué huesos del rig no deforman y no tienen custom shape?"*, *"pon rotación XYZ a todos los huesos de los dedos"* o *"ejecuta mi operador de reset de pose"*.
 - **Revisar el plan**: desmarcar lo que no se quiera, ver los *diffs* con doble clic y pulsar **Aplicar**.
 - **Deshacer** la última tanda si algo no ha quedado bien.
 - **Voz**: mantener pulsado 🎤 mientras se habla, o usar el atajo global.
@@ -192,6 +266,8 @@ Atajo global en Cinnamon (*Teclado → Atajos → Atajos personalizados*):
 |---|---|
 | `~/.config/nemotron-manager/config.json` | Configuración, perfiles, args extra de cada modelo (`model_args`), carpetas permitidas, voz, motor activo y anterior |
 | `~/.config/nemotron-manager/contexto.md` | Contexto personal para el asistente |
+| `~/.config/nemotron-manager/blender_bridge.json` | Puerto y clave del puente con Blender (600) |
+| `~/.local/share/nemotron-manager/nemotron_bridge.zip` | Extensión de Blender empaquetada |
 | `~/.local/bin/nemotron-manager` | Lanzador (usa el Python del entorno virtual) |
 | `~/.local/share/nemotron-manager/app/` | Código instalado |
 | `~/.local/share/nemotron-manager/venv/` | Entorno virtual con PySide6 y la voz |
@@ -224,6 +300,10 @@ Argumentos con los que se lanza `llama-server`:
 - **Procedencia antes que comodidad**: el SHA-256 solo prueba que el archivo es el que publicó *ese* repositorio, no que el repositorio sea de fiar. Por eso se muestra quién publica cada modelo, se prefiere el GGUF del creador cuando existe, se comparan los hashes entre fuentes y se puede descargar desde la web del creador o importar un archivo propio.
 - **Sin el registro de Ollama como fuente**: sus capas son GGUF, pero Ollama empaqueta los modelos nuevos para su propio motor y no siempre cargan en llama.cpp.
 - **«Args extra» manda sobre el muestreo**: si pones `--temp`, `--top-p`, `--top-k`, `--min-p` o `--presence-penalty`, ese parámetro deja de enviarse en la petición (que tiene prioridad sobre el servidor) y se usa el tuyo.
+- **Color calculado, no «visto»**: la temperatura de color de una imagen se calcula en la app (cada píxel aporta cos(tono − 30°), ponderado por saturación × brillo para que grises y sombras no cuenten). Es rápido, determinista y no necesita un modelo de visión ni VRAM extra.
+- **Visión fuera de la conversación**: el agente no recibe las imágenes, sino el resultado de una petición aparte por imagen. Cabe cualquier número de imágenes en el contexto, un modelo pequeño elige mejor entre etiquetas cerradas que describiendo, y el texto que aparezca en una imagen no puede dar órdenes al agente.
+- **Comparación con el servidor MCP de Blender Lab**: su add-on ejecuta cualquier código que reciba por el socket, sin clave, y sus herramientas son fragmentos de código que manda el servidor MCP. Aquí las consultas están dentro del puente, el socket exige clave y el código del modelo solo se ejecuta tras aprobarlo. Del add-on oficial (GPL-3.0-or-later, como este) se han adaptado el filtro de operadores y `sys.exit`, la salida duplicada a la consola, el temporizador adaptativo y la orden de terminal para el modo en segundo plano. Los dos add-ons pueden convivir (puertos distintos).
+- **Blender: mirar sí, cambiar solo con permiso**: un script de Blender puede hacer cualquier cosa en el PC, no solo en la escena. Por eso el modelo solo ejecuta libremente consultas cuyo código está en la extensión, y todo script u operador pasa por el plan. En la extensión hay un interruptor para desactivar la ejecución del todo.
 - **Voz en CPU**: la VRAM queda entera para el modelo de texto.
 - **Pulsar para hablar antes que manos libres**: más fiable, nunca se activa sola.
 - **Audio comprobado en un proceso aparte**: un fallo de Qt Multimedia no puede tumbar la app.
@@ -245,7 +325,7 @@ Modelos Qwen (catálogo desde la 1.3):
 - **Qwen3 4B / 8B Q4_K_M** (`Qwen/Qwen3-*-GGUF`): GGUF **oficiales de Qwen**, de la generación anterior. 4B para 6 GB, 8B para 8 GB. También en ModelScope.
 - **Qwen3.5 4B / 9B Q4_K_M** (`unsloth/Qwen3.5-*-GGUF`): Qwen no publica GGUF de la 3.5, así que son de la comunidad. 4B para el portátil, 9B para la torre. Necesitan un motor llama.cpp de 2026 (arquitectura `qwen35`): actualizar el motor antes.
 - **Qwen3.6 35B-A3B Q4_K_M** (`unsloth/Qwen3.6-35B-A3B-GGUF`, ~22 GB): MoE con 3B activos, repartido entre VRAM y RAM con `--n-cpu-moe`, igual que el Nemotron 30B-A3B. Con 32 GB de RAM va justo.
-- El `mmproj` (visión) se ignora al descargar: el asistente solo usa texto.
+- **Visión**: Qwen3.5 4B y 9B la tienen con su `mmproj` (unos 0,6–0,9 GB más). En la torre, el 9B con visión va justo en 8 GB: si falta VRAM, *Proyector en CPU* o el 4B. El **Nemotron 3 Nano Omni 30B-A3B** (catálogo, `ggml-org/NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-GGUF`, Q4_K_M de 22,4 GB) es la opción Nemotron con visión, repartido entre VRAM y RAM con `--n-cpu-moe`. El Nemotron Nano 9B v2 no tiene visión.
 
 Contexto: 16K funciona; se recomienda probar 32K si sobra VRAM (los modelos híbridos tienen poca caché KV).
 
@@ -264,6 +344,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 
 | Problema | Causa | Solución |
 |---|---|---|
+| «No dispongo de herramientas para analizar el contenido visual» al pedir clasificar imágenes por color | El asistente solo tenía herramientas de nombres y texto | `classify_images`, `analyze_image` y `propose_sort_images_by_color` |
 | La app no abría desde el menú | Faltaba `libxcb-cursor0` para Qt | El instalador lo comprueba; errores en `app.log` |
 | "La release v1.1.0 no trae binarios" | En GitHub, la release "latest" de llama.cpp no es de compilación | Se recorren las releases recientes hasta encontrar binarios |
 | `cudaMalloc failed: out of memory` (rs cache) | `llama-server` prepara 4 conversaciones paralelas | `-np 1` por defecto y opción GPU Auto |
@@ -286,7 +367,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 92):**
+**Pruebas automáticas (`pytest`, 215 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -295,9 +376,22 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Voz: modos de lectura y migración del ajuste antiguo; limpieza y troceado de respuestas escritas (tablas, emojis, código, `<think>`); lectura de punta a punta contra un servidor SSE simulado.
 - Fuentes: procedencia, lectura de repos/URL, listados de Hugging Face y ModelScope, comparación de hashes, patrón Q4_K_M (sin `UD-`), cabecera GGUF.
 - Descargas desde Hugging Face y ModelScope simulados, aviso de hashes distintos entre fuentes, repo inexistente, añadir por URL, URL directa con y sin SHA-256, URL que devuelve HTML, importar (archivo no GGUF, modelo partido incompleto, duplicados).
-- Cuantizaciones: detección por nombre de archivo (Q4_0, UD-Q4_K_XL, IQ4_XS, MXFP4, partidos…), patrón que no mezcla `Q4_K_M` con `UD-Q4_K_M`, preselección según la VRAM, añadir eligiendo de la lista y «Elegir…» en una fila sin archivos.
+- Cuantizaciones: detección por nombre de archivo (Q4_0, UD-Q4_K_XL, IQ4_XS, MXFP4, partidos…), patrón que no mezcla `Q4_K_M` con `UD-Q4_K_M`, preselección según la VRAM, añadir eligiendo de la lista y «Elegir…» en una fila sin archivos (también del catálogo).
 - Args extra por modelo: migración desde el perfil, cambio de modelo, recarga de la lista y borrado.
 - Muestreo: valores por familia y modo, «Args extra» que sustituyen valores, petición con `enable_thinking` explícito.
+- Imágenes: nombres de color, temperatura (cálida, fría, mixta, neutra y fondo gris con color), porcentajes, PNG/JPG/WebP, JPEG de 1600 px reducido al leer, imagen corrupta, archivo que no es imagen, fuera de las carpetas, enlace a una imagen de fuera, filtro por patrón, ordenar en carpetas y aplicar (carpeta ya existente, nombre con `/`), `propose_move_files` con elementos no válidos.
+- Visión: etiquetas (repetidas, tildes, «otros», límites), interpretación de la respuesta (inyección, sin JSON), elección del `mmproj`, argumentos `--mmproj`/`--no-mmproj-offload` y prioridad de *Args extra*, herramientas ocultas sin visión, contra un `llama-server` simulado: clasificar, caché al ordenar, nombres de carpeta y `otro`, servidor sin `response_format`, modelo sin visión, descripción, Detener y avance, enlace que sale de la carpeta; fila *Visión* de la ventana (por modelo) y descarga con «＋ Visión» y borrado.
+- Blender (sin `bpy`, puente simulado): clave privada y estable, cliente (clave incorrecta, orden desconocida, Blender cerrado), herramientas ocultas si está desactivado, `blender_look` solo con visión, scripts con error de sintaxis rechazados, `idname` y propiedades validados, nada se ejecuta al proponer, aplicar con salida, error y operador, aplicar sin Blender, abrir solo `.blend` de las carpetas, zip de la extensión; instalación con un Blender simulado: destinos (directorio de scripts, extensión, scripts de usuario), copia como addon con `bl_info` válido, activación, retirada de copias antiguas en los dos sentidos, fallo al activar y Blender que no responde.
+- Blender con `bpy` 5.2.5 real (`pip install bpy==5.2.5`, `tests/test_blender_bpy.py`): ping, armature con constraints, escena filtrada, malla, script con `print`, script con error (traceback sin marcos del puente), operador de Blender, operador de un addon de usuario (listado con propiedades y ejecutado), scripts desactivados y clave incorrecta; los scripts de instalación dentro de Blender (lectura de un directorio de scripts propio, copia como addon y activación con `addon_utils`); API (tipo, propiedad, operador, búsqueda, nombres parecidos), resumen del archivo (faltantes y huérfanos), filtro (`sys.exit`, `SystemExit`, operadores bloqueados, filtro retirado después), orden de terminal de solo lectura y temporizador adaptativo. Sin `bpy`: consulta de un `.blend` en segundo plano con un Blender simulado (argumentos, puente sin instalar, consulta no permitida, archivo fuera de las carpetas).
+- Política «solo bpy»: un script normal de rigging pasa (drivers incluidos) y se detectan 27 construcciones de riesgo (imports, `open`, `eval`/`exec`, `__import__`, introspección, `getattr` calculado, operadores de `wm`/`preferences`/`export`/`script`, preferencias, handlers, timers, `libraries.write`, `use_module`, rutas, `execfile`, `breakpoint`, sintaxis).
+- Sandbox: la orden de `bwrap` (enlace «blenderCurrent», solo lectura y escritura, sin red ni procesos, variables) y la de consulta sin escritura ni GPU; **aislamiento real con `bwrap`** (no ve archivos de fuera, configuración de Blender en solo lectura, sin red, sin otros procesos, escribe en la carpeta de trabajo) y la ayuda de AppArmor.
+- Modo autónomo (puente simulado): herramienta oculta sin el modo, rechazo de scripts fuera de `bpy` y de Blender sin aislar, ejecución vigilada con límite de 60 s, un solo punto de restauración por tarea, acciones bloqueadas que vuelven al modelo, límite de scripts y la opción de no exigir aislamiento; advertencias guardadas en el plan, límite de 300 s al aplicar, diálogo de Aplicar con los motivos, casillas guardadas y prompt.
+- Con `bpy` real: vigilancia (escribir, `__import__`, `__subclasses__`, red, borrar, `wm`, excepción tragada; leer sí; sin `strict` no se vigila), límite de tiempo con bucles infinitos (también con `except`), puntos de restauración con rotación y **el puente dentro de `bwrap`** por socket de archivo (escribe en su carpeta, no ve `~/.ssh`, no puede borrar su addon).
+- Seguir sin preguntar en modo autónomo: continúa tras «¿Procedemos?», «¿Aceptas?» o «¿Quieres que continúe?», como máximo 3 veces; no fuerza las preguntas de verdad, las tareas terminadas ni el modo Propuestas (12 frases de ejemplo). Con `bpy`: `exit()` termina el script sin error, el armature en modo edición se lee con sus huesos nuevos y **la receta de skinning deforma de verdad** (al mover un hueso se mueve solo su vértice).
+- Dos pestañas: nombres, herramientas de cada una (archivos sin Blender, Blender sin proponer cambios de archivos), prompt de rigging propio, carpetas de trabajo como raíces y como escritura del sandbox, atajo de voz a la pestaña abierta, modo Propuestas/Autónomo guardado, plan independiente y pestaña Actividad (✓, ✗ y ⛔, contador y detalle con código y error).
+- Modo autónomo sin interrupciones: un script solo `bpy` propuesto se ejecuta en el acto (y va al plan si Blender no está aislado), el resultado de un script que falla no se confunde con un fallo de la herramienta, prompt autónomo sin las reglas contradictorias y aviso de plan inventado. Con `bpy`: la receta del prompt (un hueso por vértice partiendo del cubo en modo edición) funciona en modo vigilado.
+- Flujo de aprobación: «sí» y variantes (y lo que no lo es), «sí» en el chat aplica el plan y un script fallido vuelve al modelo con el traceback, «sí» sin nada pendiente va al modelo; operadores inexistentes rechazados al proponer (con parecidos) y sin comprobar si Blender no está conectado. Con `bpy`: `ops_exist`, `blender_api` sin distinguir mayúsculas y sin clases de operadores entre los parecidos.
+- Documentación de Blender: búsqueda en el manual y en la API, lectura de un resultado entero, consultas solo con palabras vacías, ámbito no válido, identificadores (atributo dentro de una clase, método de `mathutils`, página recortada, listado de `bpy.types.*` recortado, inexistentes), sin `docutils` y la herramienta `blender_docs`. Con `bpy`: elección del área para las capturas.
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
 
 ```bash
@@ -306,6 +400,9 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 ```
 
 **Pendiente en el equipo real:**
+- **Blender aislado en tu torre**: el perfil de AppArmor, la GPU NVIDIA dentro de `bwrap` (si fallara, puede hacer falta el `/proc` del sistema), X11, abrir y guardar en las carpetas permitidas, y el modo autónomo con una tarea real de rigging.
+- **Blender 5.2 con interfaz**: capturas por área y `clean=true` (`render.opengl` necesita pantalla), instalar desde la app en tu directorio de scripts, autoconexión al abrir, `screenshot_area` para `blender_look` (sin pantalla no se puede probar), operadores que dependen de la vista 3D, Ctrl+Z tras un script, y lo bien que escribe `bpy` el modelo local con tus rigs.
+- **Visión real**: Qwen3.5 4B/9B con su `mmproj` en la torre y el portátil (VRAM, segundos por imagen, acierto con animales), que el motor actual acepte `response_format` con imágenes y que `/props` informe de `modalities`. Hay avisos de que en `llama-server` la codificación de imágenes puede ir muy lenta con proyectores BF16: por eso se prefiere F16.
 - **ModelScope real**: el formato de su API se ha implementado según su documentación y clientes existentes y se ha probado contra un servidor simulado, pero no contra modelscope.cn. Comprobar que lista y descarga (y que los repos del catálogo existen allí: si no, la fila dice «No está en esta fuente»).
 - Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
@@ -313,6 +410,64 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
+
+### 1.10.1
+- Modo autónomo: ya no pide confirmación en cada paso; si lo hace, la app le dice que siga (hasta 3 veces por tarea).
+- Receta de skinning en el prompt; `exit()` termina el script (antes la política lo bloqueaba y perdía intentos).
+- Puente 1.3: la consulta de armature y de malla vuelca antes los datos del modo edición (antes podía decir «0 huesos»).
+
+### 1.10
+- Pestañas separadas: **Asistente de archivos** y **Asistente de Blender**, cada una con su prompt, herramientas, conversación, plan y voz.
+- Asistente de Blender: cabecera de estado, selector Propuestas / 🤖 Autónomo, carpetas de trabajo propias, «Abrir .blend…», «Restauración…» y pestaña **Actividad** con lo que ha ejecutado el modo autónomo.
+
+### 1.9.1
+- Modo autónomo: el prompt ya no le dice «no ejecutas nada» ni «todo va al plan». Si propone un script solo `bpy`, se ejecuta en el acto, y la autocorrección le pide ejecutar, no proponer.
+- Un script autónomo que funciona ya no aparece como «✗ None»; el que falla muestra su error.
+- Receta en el prompt para crear un armature y añadirle huesos (objeto activo y luego modo edición).
+- Aviso cuando el asistente pide aprobar un plan vacío; el resumen de la escena dice qué tipo de objeto ha filtrado.
+
+### 1.9
+- **Modo autónomo** (🤖): ejecuta él mismo los scripts «solo bpy» y comprueba el resultado; lo demás va al plan. Con vigilancia en ejecución (audit hooks), 60 s por script, punto de restauración por tarea y límite de 30 scripts.
+- **Blender aislado** (🛡) con bubblewrap al abrirlo desde el asistente; `blender_inspect_file` siempre aislado. Puente por socket de archivo y estado «aislado / sin aislar».
+- **Advertencias** en el plan y en el diálogo de Aplicar para los scripts que salen de `bpy`. Límite de 300 s también para los scripts aprobados.
+- El instalador comprueba `bwrap` y AppArmor.
+
+### 1.8.1
+- Responder «sí» en el chat con cambios pendientes abre Aplicar (antes llegaba al modelo, que decía haberlo ejecutado sin hacerlo). Aviso de cambios esperando en el plan.
+- Un script de Blender que falla se reenvía solo al modelo para que lo corrija; el error indica que está «justo encima» en el chat.
+- Los `bpy.ops` de un script se comprueban contra tu Blender al proponerlo; el prompt pide la API de datos en vez de `bpy.ops`.
+- `blender_api`: «bone» encuentra `Bone`; los parecidos y la búsqueda ya no incluyen clases de operadores, paneles ni listas.
+
+### 1.8
+- Documentación de Blender incluida (API + manual) con el buscador de Blender Lab MCP: herramienta `blender_docs`, sin Blender abierto ni internet.
+- `blender_look`: captura de cualquier área por tipo o de la ventana entera, y render limpio de la vista 3D.
+- Licencia GPL-3.0-or-later (`LICENSE`) y `NOTICE.md` con los componentes de terceros.
+
+### 1.7
+- Ideas del add-on MCP de Blender Lab: filtro de `sys.exit` y de operadores que rompen la sesión, salida duplicada a la consola de Blender y temporizador adaptativo. Corrige que un `sys.exit()` en un script podía parar el temporizador del puente.
+- Consultas nuevas: `blender_api` (API exacta de tu Blender), `blender_file_info` (resumen del .blend) y `blender_inspect_file` (consultar un .blend sin abrirlo, en segundo plano).
+
+### 1.6.1
+- «Instalar en Blender»: pregunta a tu Blender por sus directorios de scripts y deja elegir dónde instalar (addon en tu directorio de scripts, extensión o scripts de usuario); activa, quita copias antiguas e informa de la ruta y del Blender usado. Antes instalaba siempre como extensión en *User Default* sin decir dónde.
+- Pide cerrar Blender antes de instalar (al cerrarse guardaría sus preferencias y desactivaría el puente).
+- El puente encuentra su clave también con Blender en flatpak.
+
+### 1.6
+- Blender: extensión Nemotron Bridge (puente local con clave), fila Blender en el asistente (estado, abrir, instalar extensión, ejecutable), consultas de escena/armature/malla/operadores, scripts y operadores aprobados en el plan con Ctrl+Z en Blender, resultado devuelto al modelo, captura de la vista 3D con visión.
+
+### 1.5.1
+- Nemotron Omni pasa al repo de `ggml-org` (el de unsloth solo tiene cuantizaciones «UD-» y la fila salía «Sin archivos»).
+- «Elegir…» también en las filas del catálogo cuyo repo no tiene la cuantización prevista; la elección se recuerda (`catalog_quant`).
+
+### 1.5
+- Visión: descarga del proyector `mmproj` (al bajar el modelo o con «＋ Visión»), fila *Visión* en el servidor (`--mmproj`, proyector en CPU) y comprobación en `/props`.
+- Herramientas `describe_image`, `classify_images_by_content` y `propose_sort_images_by_content`: clasificar y ordenar imágenes por lo que muestran (p. ej. por animal), con etiquetas forzadas por esquema JSON, caché y avance.
+- Nemotron 3 Nano Omni 30B-A3B en el catálogo.
+
+### 1.4
+- Análisis de color de imágenes: `analyze_image` (una) y `classify_images` (carpeta) devuelven si son cálidas, frías, mixtas o neutras, con porcentajes y colores predominantes. Sin dependencias nuevas (`QImage`).
+- `propose_sort_images_by_color`: propone repartirlas en subcarpetas por temperatura de color.
+- `propose_move_files`: mover una lista concreta de archivos.
 
 ### 1.3.2
 - «Añadir…» ya no pide un patrón: consulta el repo y deja elegir la cuantización de una lista (tamaño y si cabe en la GPU). Botón «Elegir…» en las filas sin archivos.
@@ -358,8 +513,13 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 - [ ] Verificar ModelScope real y, si hace falta, ajustar el formato de su API.
 - [ ] Firmas: comprobar los GGUF con la firma del creador cuando la publique (hoy solo SHA-256).
 - [ ] Más herramientas: renombrado por fecha EXIF o por metadatos, deduplicación por hash.
+- [x] Clasificar imágenes por color (cálidas / frías).
+- [x] Visión con modelo local (`mmproj`): describir y clasificar imágenes por contenido.
+- [ ] Modo «paranoico» con servidor X anidado (Xephyr/xpra) para cerrar el agujero de X11.
+- [ ] Probar el puente de Blender con la interfaz real y añadir consultas que hagan falta (drivers, pesos de un vértice, acciones).
+- [ ] Probar la visión real y ajustar el tamaño de imagen (768 px) según velocidad y acierto.
 - [ ] Desinstalador (`install.sh --uninstall`).
 
 ---
 
-*Proyecto personal. Uso local; ningún dato sale del equipo una vez descargados el motor y los modelos.*
+*Proyecto personal con licencia GPL-3.0-or-later (ver `LICENSE` y `NOTICE.md`). Uso local; ningún dato sale del equipo una vez descargados el motor y los modelos.*

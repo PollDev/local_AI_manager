@@ -143,13 +143,57 @@ def find_models(models_dir: str) -> list[Path]:
         return []
     out = []
     for p in sorted(root.rglob("*.gguf")):
-        if "mmproj" in p.name.lower():
+        if is_mmproj(p.name):
             continue
         m = SPLIT_RE.search(p.name)
         if m and m.group(1) != "00001":   # modelos partidos: solo la primera parte
             continue
         out.append(p)
     return out
+
+
+# Proyector de visión (mmproj): F16 es el estándar y va bien en GPU y en CPU; Q8_0
+# ocupa menos; BF16 es lento si el proyector acaba en la CPU; F32 ocupa el doble.
+MMPROJ_PREF = ("f16", "q8_0", "bf16", "f32")
+
+
+def is_mmproj(name: str) -> bool:
+    return "mmproj" in Path(name).name.lower() and name.lower().endswith(".gguf")
+
+
+def mmproj_rank(name: str) -> int:
+    low = Path(name).name.lower()
+    for i, tag in enumerate(MMPROJ_PREF):
+        if re.search(rf"(?<![a-z0-9]){re.escape(tag)}(?![a-z0-9])", low):
+            return i
+    return len(MMPROJ_PREF)
+
+
+def find_mmproj(model: str | Path) -> list[Path]:
+    """Proyectores de visión en la carpeta del modelo, el preferido primero."""
+    if not model:
+        return []
+    d = Path(model).parent
+    if not d.is_dir():
+        return []
+    return sorted((p for p in d.glob("*.gguf") if is_mmproj(p.name)),
+                  key=lambda p: (mmproj_rank(p.name), p.name.lower()))
+
+
+MMPROJ_FLAGS = {"--mmproj", "-mm", "--no-mmproj", "--mmproj-url", "-mmu", "--mmproj-auto"}
+
+
+def vision_args(mmproj: str | Path | None, enabled: bool, on_cpu: bool,
+                extra_args: list[str] | None = None) -> list[str]:
+    """Argumentos de llama-server para la visión. Si «Args extra» ya trae algo de
+    mmproj, manda lo del usuario y no se añade nada."""
+    given = {a.split("=", 1)[0] for a in (extra_args or [])}
+    if not enabled or not mmproj or given & MMPROJ_FLAGS or not Path(mmproj).is_file():
+        return []
+    args = ["--mmproj", str(mmproj)]
+    if on_cpu and "--no-mmproj-offload" not in given:
+        args.append("--no-mmproj-offload")
+    return args
 
 
 def gpu_info() -> dict | None:

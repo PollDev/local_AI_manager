@@ -33,7 +33,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
 
 import nm_sources as src
 from nm_common import (DL_DIR, ENGINE_DIR, SPLIT_RE, USER_AGENT, UnsafeArchive, expand,
-                       gpu_info, human_size, is_gguf, safe_extract, save_config, sha256_file)
+                       gpu_info, human_size, is_gguf, is_mmproj, mmproj_rank, safe_extract,
+                       save_config, sha256_file)
 
 GITHUB_API = os.environ.get("NM_GITHUB_API", "https://api.github.com")
 LLAMA_REPO = "ggml-org/llama.cpp"
@@ -68,15 +69,19 @@ CATALOG = [
     {"id": "qwen3.5-4b", "name": "Qwen3.5 4B", "quant": "Q4_K_M",
      "creator": "Qwen", "pattern": Q4KM, "min_vram": 4000,
      "sources": [("hf", "unsloth/Qwen3.5-4B-GGUF"), ("ms", "unsloth/Qwen3.5-4B-GGUF")],
-     "note": "Qwen no publica GGUF de la 3.5 · 6 GB · motor de 2026"},
+     "note": "Qwen no publica GGUF de la 3.5 · 6 GB · visión · motor de 2026"},
     {"id": "qwen3.5-9b", "name": "Qwen3.5 9B", "quant": "Q4_K_M",
      "creator": "Qwen", "pattern": Q4KM, "min_vram": 7000,
      "sources": [("hf", "unsloth/Qwen3.5-9B-GGUF"), ("ms", "unsloth/Qwen3.5-9B-GGUF")],
-     "note": "Qwen no publica GGUF de la 3.5 · 8 GB · motor de 2026"},
+     "note": "Qwen no publica GGUF de la 3.5 · 8 GB · visión · motor de 2026"},
     {"id": "qwen3.6-35b-a3b", "name": "Qwen3.6 35B-A3B", "quant": "Q4_K_M",
      "creator": "Qwen", "pattern": Q4KM, "min_vram": 0,
      "sources": [("hf", "unsloth/Qwen3.6-35B-A3B-GGUF"), ("ms", "unsloth/Qwen3.6-35B-A3B-GGUF")],
      "note": "Avanzado: VRAM + RAM con --n-cpu-moe (~22 GB)"},
+    {"id": "nemotron-3-nano-omni-30b-a3b", "name": "Nemotron 3 Nano Omni 30B-A3B", "quant": "Q4_K_M",
+     "creator": "nvidia", "pattern": Q4KM, "min_vram": 0,
+     "sources": [("hf", "ggml-org/NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-GGUF")],
+     "note": "Avanzado con visión: VRAM + RAM con --n-cpu-moe"},
 ]
 
 # Modelos de voz (se ejecutan en CPU). "local" es relativo a la carpeta de modelos.
@@ -815,6 +820,11 @@ class DownloadsDialog(QDialog):
 
     def _entries(self):
         out = [self._norm(e) for e in CATALOG]
+        # cuantización elegida a mano para una fila del catálogo («Elegir…»)
+        for e in out:
+            q = self.cfg.get("catalog_quant", {}).get(e["id"])
+            if q:
+                e.update(quant=q, pattern=src.quant_pattern(q), chosen_quant=True)
         for c in self.cfg.get("custom_models", []):
             s = c.get("source", "hf")
             out.append(self._norm({
@@ -854,6 +864,16 @@ class DownloadsDialog(QDialog):
     def _matching(self, e, files):
         rx = re.compile(e["pattern"], re.IGNORECASE)
         return [f for f in files if rx.search(f[0]) and "mmproj" not in f[0].lower()]
+
+    def _mmproj_info(self, e):
+        """(archivo remoto preferido o None, ruta local si ya está descargado o None)."""
+        local = self._local_dir(e)
+        have = sorted((p for p in local.glob("*.gguf") if is_mmproj(p.name)),
+                      key=lambda p: mmproj_rank(p.name)) if local.is_dir() else []
+        remote = self.remote.get(self._rkey(*self._chosen(e), e.get("subpath", ""))) or []
+        cands = sorted((f for f in remote if is_mmproj(f[0])),
+                       key=lambda f: (mmproj_rank(f[0]), f[0]))
+        return (cands[0] if cands else None), (have[0] if have else None)
 
     def _model_state(self, e):
         """(estado, archivos_remotos, tamaño_total)."""
@@ -924,13 +944,25 @@ class DownloadsDialog(QDialog):
                          "missing": "Sin archivos", "unknown": "Sin conexión",
                          "notfound": "No está en esta fuente",
                          "loading": "Consultando…"}[state]
+            mm_remote, mm_local = self._mmproj_info(e)
+            if state == "done" and mm_local:
+                label_txt += " · 👁 visión"
             st = QLabel(label_txt)
+            if mm_local:
+                st.setToolTip(f"Proyector de visión: {mm_local.name}")
             btns = QWidget()
             bl = QHBoxLayout(btns)
             bl.setContentsMargins(0, 0, 0, 0)
             if state in ("absent", "partial"):
                 b = QPushButton("Reanudar" if state == "partial" else "Descargar")
                 b.clicked.connect(lambda _=False, e=e, f=files: self.download_model(e, f))
+                bl.addWidget(b)
+            if state == "done" and mm_remote and not mm_local:
+                b = QPushButton("＋ Visión")
+                b.setToolTip(f"Descargar el proyector de visión ({Path(mm_remote[0]).name}, "
+                             f"{human_size(mm_remote[1])}) para que el asistente pueda ver "
+                             "imágenes")
+                b.clicked.connect(lambda _=False, e=e, f=mm_remote: self.download_mmproj(e, f))
                 bl.addWidget(b)
             if state in ("done", "partial"):
                 b = QPushButton("Borrar")
@@ -942,7 +974,7 @@ class DownloadsDialog(QDialog):
             web.clicked.connect(lambda _=False, c=chosen:
                                 QDesktopServices.openUrl(QUrl(src.page_url(*c))))
             bl.addWidget(web)
-            if e.get("custom") and state == "missing":
+            if state == "missing" or (e.get("chosen_quant") and state == "absent"):
                 b = QPushButton("Elegir…")
                 b.setToolTip("Este repo no tiene esa cuantización: elige otra de la lista")
                 b.clicked.connect(lambda _=False, e=e: self._rechoose_quant(e))
@@ -1013,6 +1045,18 @@ class DownloadsDialog(QDialog):
             if r != QMessageBox.Yes:
                 return
         local = self._local_dir(entry)
+        mm_remote, mm_local = self._mmproj_info(entry)
+        if mm_remote and not mm_local:
+            r = QMessageBox.question(
+                self, "Visión",
+                f"{entry['name']} puede ver imágenes si se descarga también su proyector de "
+                f"visión ({Path(mm_remote[0]).name}, {human_size(mm_remote[1])}).\n\n"
+                "¿Descargarlo también? (Se puede añadir después con «＋ Visión».)",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+            if r == QMessageBox.Cancel:
+                return
+            if r == QMessageBox.Yes:
+                files = list(files) + [mm_remote]
         items = [(src.file_url(source, repo, p), local / Path(p).name, s, h)
                  for p, s, h in files]
         pending = sum(s - (d.with_name(d.name + ".part").stat().st_size
@@ -1036,6 +1080,25 @@ class DownloadsDialog(QDialog):
         self.on_dl_ok = ok
         self.dl.start(items)
 
+    def download_mmproj(self, entry, f):
+        source, repo = self._chosen(entry)
+        local = self._local_dir(entry)
+        dest = local / Path(f[0]).name
+        if free_space(local) < f[1] + 256 * 1024 ** 2:
+            return self._say(f"No hay espacio suficiente: faltan {human_size(f[1])}.", error=True)
+        self._set_busy(True)
+        self._say(f"Descargando el proyector de visión de {entry['name']}…")
+
+        def ok():
+            self._say(f"Visión de {entry['name']} descargada ✓ · Arranca el servidor con "
+                      "«Visión» marcada.")
+            self._set_busy(False)
+            self._rebuild_models()
+            self.modelsChanged.emit()
+
+        self.on_dl_ok = ok
+        self.dl.start([(src.file_url(source, repo, f[0]), dest, f[1], f[2])])
+
     def delete_model(self, entry):
         local = self._local_dir(entry)
         r = QMessageBox.question(self, "Borrar modelo",
@@ -1046,6 +1109,12 @@ class DownloadsDialog(QDialog):
         for p in list(local.glob("*")):
             if rx.search(p.name.removesuffix(".sha256").removesuffix(".part")):
                 p.unlink(missing_ok=True)
+        # sin modelo en la carpeta, su proyector de visión ya no sirve
+        if local.is_dir() and not any(p.suffix == ".gguf" and not is_mmproj(p.name)
+                                      for p in local.iterdir()):
+            for p in list(local.iterdir()):
+                if is_mmproj(p.name.removesuffix(".sha256").removesuffix(".part")):
+                    p.unlink(missing_ok=True)
         if local.is_dir() and not any(local.iterdir()):
             local.rmdir()
         self._rebuild_models()
@@ -1103,7 +1172,8 @@ class DownloadsDialog(QDialog):
         get_json(self.net, src.files_api_url(source, repo), cb)
 
     def _rechoose_quant(self, entry):
-        source, repo = entry["sources"][0]
+        source, repo = (entry["sources"][0] if entry.get("custom")
+                        else self._chosen(entry))
 
         def got(files, err):
             if files is None:
@@ -1111,6 +1181,13 @@ class DownloadsDialog(QDialog):
             quants = src.list_quants(files)
             if not quants:
                 return self._say(f"{repo} no tiene archivos .gguf.", error=True)
+            if not entry.get("custom"):
+                quant = self._ask_quant(repo, quants)
+                if quant:
+                    self.cfg.setdefault("catalog_quant", {})[entry["id"]] = quant
+                    save_config(self.cfg)
+                    self._rebuild_models()
+                return
             ref = entry["custom_ref"]
             others = {c["pattern"] for c in self.cfg.get("custom_models", [])
                       if c is not ref and c["repo"] == repo and c.get("source", "hf") == source}

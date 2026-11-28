@@ -1,0 +1,1028 @@
+"""
+Nemotron Bridge — puente entre Blender y el asistente local de Nemotron Manager.
+
+- Escucha SOLO en 127.0.0.1 y exige la clave que guarda Nemotron Manager en
+  ~/.config/nemotron-manager/blender_bridge.json (sin ese archivo no arranca).
+- Cada petición se ejecuta en el hilo principal de Blender (bpy no admite otros hilos):
+  el hilo del servidor la deja en una cola y un temporizador la atiende.
+- Consultas fijas (escena, armatures, mallas, operadores): su código está aquí, no lo
+  escribe el modelo.
+- run_script / run_operator solo llegan después de que el usuario los apruebe en el
+  plan del asistente, y se pueden desactivar en las preferencias. Tras ejecutarlos se
+  crea un paso de deshacer: Ctrl+Z en Blender los revierte.
+
+Protocolo: una línea JSON por petición {"token", "cmd", "args"} y una línea JSON de
+respuesta {"ok": true, "result": …} o {"ok": false, "error": …}.
+
+En segundo plano (sin interfaz) responde consultas de solo lectura sobre un .blend:
+    blender -b archivo.blend --command nemotron_bridge <consulta> '<json de args>'
+
+Partes adaptadas del add-on MCP de Blender Lab 1.0.3 (© 2026 Blender Authors,
+GPL-3.0-or-later): el filtro de operadores y de sys.exit (weak_sandbox), la salida
+duplicada a la consola (capture_output), el temporizador adaptativo y la orden de
+terminal para el modo en segundo plano.
+"""
+import contextlib
+import hmac
+import io
+import json
+import os
+import queue
+import re
+import socket
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import bpy
+
+CONFIG = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+          / "nemotron-manager" / "blender_bridge.json")
+# Blender en flatpak tiene otro XDG_CONFIG_HOME: se mira también ~/.config
+CONFIG_FALLBACK = Path.home() / ".config" / "nemotron-manager" / "blender_bridge.json"
+BRIDGE_VERSION = "1.3"
+MAX_REQUEST = 4 * 1024 * 1024
+JOB_TIMEOUT = 600
+MAX_OUTPUT = 8000
+MAX_BONES = 400
+MAX_ITEMS = 300
+
+_jobs: "queue.Queue" = queue.Queue()
+_server = None
+
+
+def _prefs():
+    addon = bpy.context.preferences.addons.get(__package__)
+    return addon.preferences if addon else None
+
+
+def scripts_allowed() -> bool:
+    p = _prefs()
+    return True if p is None else bool(p.allow_scripts)
+
+
+# ================================================================ servidor
+def load_config() -> dict | None:
+    for path in dict.fromkeys((CONFIG, CONFIG_FALLBACK)):
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(cfg.get("token"), str) and len(cfg["token"]) >= 16:
+                return {"port": int(cfg.get("port", 27560)), "token": cfg["token"]}
+        except (OSError, ValueError, TypeError):
+            continue
+    return None
+
+
+# Con Blender aislado (sin red) el puente escucha en un socket de archivo que Nemotron
+# Manager comparte con el sandbox; si no, en 127.0.0.1:puerto.
+SOCKET_PATH = os.environ.get("NEMOTRON_BRIDGE_SOCKET", "")
+SANDBOXED = os.environ.get("NEMOTRON_SANDBOX") == "1"
+SHARE_DIR = os.environ.get("NEMOTRON_SHARE_DIR", "")
+
+
+class BridgeServer:
+    def __init__(self, port: int, token: str, socket_path: str = ""):
+        self.port, self.token, self.socket_path = port, token, socket_path
+        self.sock = None
+        self.running = False
+        self.error = ""
+
+    @property
+    def where(self) -> str:
+        return self.socket_path or f"127.0.0.1:{self.port}"
+
+    def start(self):
+        if self.socket_path:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self.socket_path)
+            try:
+                s.bind(self.socket_path)
+                os.chmod(self.socket_path, 0o600)
+            except OSError as e:
+                s.close()
+                self.error = f"No se pudo crear {self.socket_path}: {e}"
+                return False
+        else:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", self.port))
+            except OSError as e:
+                s.close()
+                self.error = f"Puerto {self.port} ocupado: {e}"
+                return False
+        s.listen(4)
+        s.settimeout(0.5)
+        self.sock, self.running = s, True
+        threading.Thread(target=self._accept, daemon=True, name="nemotron-bridge").start()
+        return True
+
+    def stop(self):
+        self.running = False
+        if self.sock:
+            with contextlib.suppress(OSError):
+                self.sock.close()
+            self.sock = None
+
+    def _accept(self):
+        while self.running:
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        with conn:
+            conn.settimeout(JOB_TIMEOUT + 30)
+            buf = b""
+            try:
+                while b"\n" not in buf:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        return
+                    buf += chunk
+                    if len(buf) > MAX_REQUEST:
+                        return self._reply(conn, {"ok": False, "error": "Petición demasiado grande."})
+                req = json.loads(buf.split(b"\n", 1)[0])
+            except (OSError, ValueError):
+                return
+            token = req.get("token") if isinstance(req, dict) else None
+            if not isinstance(token, str) or not hmac.compare_digest(token, self.token):
+                time.sleep(0.5)
+                return self._reply(conn, {"ok": False, "error": "Clave incorrecta."})
+            job = {"cmd": req.get("cmd"), "args": req.get("args") or {},
+                   "done": threading.Event(), "res": None}
+            _jobs.put(job)
+            if not job["done"].wait(JOB_TIMEOUT):
+                return self._reply(conn, {"ok": False, "error": "Blender no respondió a tiempo."})
+            self._reply(conn, job["res"])
+
+    @staticmethod
+    def _reply(conn, obj):
+        with contextlib.suppress(OSError):
+            conn.sendall(json.dumps(obj, ensure_ascii=False, default=str).encode() + b"\n")
+
+
+# Temporizador adaptativo (idea del add-on de Blender Lab): rápido mientras hay trabajo,
+# lento tras unos segundos en reposo, para no cargar a Blender sin necesidad.
+TIMER_ACTIVE, TIMER_IDLE, IDLE_AFTER = 0.05, 0.5, 5.0
+_last_work = 0.0
+
+
+def process_jobs():
+    """Atiende la cola en el hilo principal. También es el temporizador (devuelve el intervalo)."""
+    global _last_work
+    worked = False
+    while True:
+        try:
+            job = _jobs.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            fn = COMMANDS.get(job["cmd"])
+            if fn is None:
+                raise BridgeError(f"Orden desconocida: {job['cmd']!r}")
+            if not isinstance(job["args"], dict):
+                raise BridgeError("args debe ser un objeto.")
+            job["res"] = {"ok": True, "result": fn(**job["args"])}
+        except BridgeError as e:
+            job["res"] = {"ok": False, "error": str(e)}
+        except TypeError as e:
+            job["res"] = {"ok": False, "error": f"Argumentos incorrectos: {e}"}
+        except BaseException as e:      # noqa: BLE001 — nunca tumbar Blender (ni con SystemExit)
+            job["res"] = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        job["done"].set()
+        worked = True
+    now = time.monotonic()
+    if worked:
+        _last_work = now
+    return TIMER_ACTIVE if now - _last_work < IDLE_AFTER else TIMER_IDLE
+
+
+def start_server() -> str:
+    global _server
+    if _server and _server.running:
+        return ""
+    cfg = load_config()
+    if cfg is None:
+        return (f"Falta la clave ({CONFIG_FALLBACK}). Abre Nemotron Manager y pulsa "
+                "«Instalar en Blender» en el asistente.")
+    srv = BridgeServer(cfg["port"], cfg["token"], SOCKET_PATH)
+    if not srv.start():
+        return srv.error
+    _server = srv
+    if not bpy.app.timers.is_registered(process_jobs):
+        bpy.app.timers.register(process_jobs, persistent=True)
+    return ""
+
+
+def stop_server():
+    global _server
+    if _server:
+        _server.stop()
+        _server = None
+    if bpy.app.timers.is_registered(process_jobs):
+        bpy.app.timers.unregister(process_jobs)
+
+
+# ================================================================ órdenes
+class BridgeError(Exception):
+    pass
+
+
+def _ctx() -> dict:
+    """Contexto con una ventana y, si la hay, una vista 3D (para que funcionen los bpy.ops)."""
+    wm = bpy.context.window_manager
+    for win in wm.windows:
+        for area in win.screen.areas:
+            if area.type == "VIEW_3D":
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                return {"window": win, "screen": win.screen, "area": area, "region": region}
+    if wm.windows:
+        return {"window": wm.windows[0], "screen": wm.windows[0].screen}
+    return {}
+
+
+def _undo_push(message: str):
+    with contextlib.suppress(Exception), bpy.context.temp_override(**_ctx()):
+        bpy.ops.ed.undo_push(message=message[:60])
+
+
+def _object(name: str | None, kind: str | None = None):
+    if name:
+        ob = bpy.data.objects.get(name)
+        if ob is None:
+            raise BridgeError(f"No existe el objeto «{name}».")
+    else:
+        ob = bpy.context.active_object
+        if ob is None:
+            raise BridgeError("No hay objeto activo; indica el nombre.")
+    if kind and ob.type != kind:
+        raise BridgeError(f"«{ob.name}» es {ob.type}, no {kind}.")
+    return ob
+
+
+def _r(v, n=4):
+    return [round(x, n) for x in v]
+
+
+def cmd_ping():
+    ctx = bpy.context
+    return {"blender": bpy.app.version_string, "file": bpy.data.filepath or "(sin guardar)",
+            "unsaved_changes": bpy.data.is_dirty, "mode": ctx.mode,
+            "active": ctx.active_object.name if ctx.active_object else None,
+            "selected": [o.name for o in ctx.selected_objects][:50],
+            "scene": ctx.scene.name, "frame": ctx.scene.frame_current,
+            "scripts_allowed": scripts_allowed(), "sandboxed": SANDBOXED,
+            "bridge": BRIDGE_VERSION}
+
+
+def cmd_scene(type: str = ""):
+    ctx = bpy.context
+    objs = [o for o in ctx.scene.objects if not type or o.type == type.upper()]
+    by_type = {}
+    for o in objs:
+        by_type[o.type] = by_type.get(o.type, 0) + 1
+    items = []
+    for o in objs[:MAX_ITEMS]:
+        it = {"name": o.name, "type": o.type}
+        if o.parent:
+            it["parent"] = o.parent.name + (f" ({o.parent_bone})" if o.parent_bone else "")
+        if o.select_get():
+            it["selected"] = True
+        if not o.visible_get():
+            it["hidden"] = True
+        if o.modifiers:
+            it["modifiers"] = [m.type for m in o.modifiers]
+        it["collections"] = [c.name for c in o.users_collection]
+        items.append(it)
+    res = {"scene": ctx.scene.name, "total": len(objs), "by_type": by_type,
+           "active": ctx.active_object.name if ctx.active_object else None, "objects": items}
+    if len(objs) > MAX_ITEMS:
+        res["note"] = f"Solo se muestran {MAX_ITEMS} de {len(objs)}; filtra por type."
+    return res
+
+
+def _constraint(c) -> dict:
+    d = {"type": c.type, "name": c.name}
+    if not c.enabled:
+        d["muted"] = True
+    tgt = getattr(c, "target", None)
+    if tgt:
+        d["target"] = tgt.name + (f":{c.subtarget}" if getattr(c, "subtarget", "") else "")
+    if getattr(c, "influence", 1.0) != 1.0:
+        d["influence"] = round(c.influence, 3)
+    if c.type == "ACTION" and getattr(c, "action", None):
+        d["action"] = c.action.name
+    return d
+
+
+def cmd_armature(name: str = "", filter: str = "", detail: bool = False):
+    ob = _object(name, "ARMATURE")
+    if ob.mode == "EDIT":
+        ob.update_from_editmode()       # en modo edición los huesos aún no están en arm.bones
+    arm = ob.data
+    flt = (filter or "").lower()
+    bones = [b for b in arm.bones if flt in b.name.lower()]
+    out = []
+    for b in bones[:MAX_BONES]:
+        pb = ob.pose.bones.get(b.name)
+        d = {"name": b.name}
+        if b.parent:
+            d["parent"] = b.parent.name
+        if b.use_deform:
+            d["deform"] = True
+        cols = [c.name for c in getattr(b, "collections", [])]
+        if cols:
+            d["collections"] = cols
+        if pb is not None:
+            if pb.constraints:
+                d["constraints"] = [_constraint(c) for c in pb.constraints]
+            if pb.custom_shape:
+                d["custom_shape"] = pb.custom_shape.name
+            if detail:
+                d["rotation_mode"] = pb.rotation_mode
+        if detail:
+            d["head"], d["tail"] = _r(b.head_local), _r(b.tail_local)
+            d["length"] = round(b.length, 4)
+            if not b.use_connect and b.parent:
+                d["connected"] = False
+        out.append(d)
+    res = {"armature": ob.name, "data": arm.name, "mode": bpy.context.mode,
+           "total_bones": len(arm.bones), "matching": len(bones),
+           "deform_bones": sum(1 for b in arm.bones if b.use_deform),
+           "bone_collections": [{"name": c.name, "visible": c.is_visible}
+                                for c in getattr(arm, "collections_all", [])][:100],
+           "bones": out}
+    if arm.animation_data and arm.animation_data.drivers:
+        res["drivers_on_data"] = len(arm.animation_data.drivers)
+    if ob.animation_data and ob.animation_data.drivers:
+        res["drivers_on_object"] = len(ob.animation_data.drivers)
+    if len(bones) > MAX_BONES:
+        res["note"] = f"Solo {MAX_BONES} de {len(bones)} huesos; usa filter."
+    return res
+
+
+def cmd_mesh(name: str = ""):
+    ob = _object(name, "MESH")
+    if ob.mode == "EDIT":
+        ob.update_from_editmode()
+    me = ob.data
+    vgs = [g.name for g in ob.vertex_groups]
+    res = {"object": ob.name, "data": me.name, "vertices": len(me.vertices),
+           "edges": len(me.edges), "faces": len(me.polygons),
+           "parent": ob.parent.name if ob.parent else None,
+           "vertex_groups_total": len(vgs), "vertex_groups": vgs[:MAX_ITEMS],
+           "modifiers": [{"type": m.type, "name": m.name,
+                          **({"object": m.object.name} if getattr(m, "object", None) else {}),
+                          **({"enabled": False} if not m.show_viewport else {})}
+                         for m in ob.modifiers],
+           "materials": [s.material.name for s in ob.material_slots if s.material],
+           "uv_layers": [u.name for u in me.uv_layers]}
+    if me.shape_keys:
+        res["shape_keys"] = [k.name for k in me.shape_keys.key_blocks][:MAX_ITEMS]
+    return res
+
+
+def _all_subclasses(cls):
+    for sub in cls.__subclasses__():
+        yield sub
+        yield from _all_subclasses(sub)
+
+
+def _builtin_dirs() -> list[str]:
+    """Carpetas de scripts que trae Blender (no las del usuario)."""
+    dirs = []
+    for kind in ("LOCAL", "SYSTEM"):
+        with contextlib.suppress(Exception):
+            p = bpy.utils.resource_path(kind)
+            if p:
+                dirs.append(os.path.realpath(p))
+    with contextlib.suppress(Exception):
+        dirs.append(os.path.realpath(bpy.utils.system_resource("SCRIPTS")))
+    return [d for d in dirs if d]
+
+
+def _is_user_module(mod: str, builtin: list[str]) -> bool:
+    if mod.startswith("bl_ext.system.") or (__package__ and mod.startswith(__package__)):
+        return False
+    m = sys.modules.get(mod) or sys.modules.get(mod.split(".")[0])
+    f = getattr(m, "__file__", None)
+    if not f:
+        return False
+    f = os.path.realpath(f)
+    return not any(f.startswith(d + os.sep) for d in builtin)
+
+
+def cmd_operators(filter: str = ""):
+    """Operadores escritos en Python por addons del usuario (no los de Blender)."""
+    flt = (filter or "").lower()
+    seen, out = set(), []
+    builtin = _builtin_dirs()
+    for cls in _all_subclasses(bpy.types.Operator):
+        idname = getattr(cls, "bl_idname", "")
+        mod = getattr(cls, "__module__", "") or ""
+        if not idname or idname in seen or "." not in idname:
+            continue
+        if not _is_user_module(mod, builtin):
+            continue
+        text = f"{idname} {getattr(cls, 'bl_label', '')} {mod}".lower()
+        if flt and flt not in text:
+            continue
+        seen.add(idname)
+        props = list(getattr(cls, "__annotations__", {}).keys())
+        out.append({"idname": idname, "label": getattr(cls, "bl_label", ""),
+                    "description": (getattr(cls, "bl_description", "") or cls.__doc__ or "").strip()[:200],
+                    "module": mod, **({"properties": props[:30]} if props else {})})
+    out.sort(key=lambda d: d["idname"])
+    res = {"total": len(out), "operators": out[:200]}
+    if len(out) > 200:
+        res["note"] = "Solo 200; usa filter."
+    return res
+
+
+# ---- filtro para el código del asistente (adaptado de weak_sandbox de Blender Lab) ----
+# No es un sandbox: solo evita errores que rompen la sesión. El límite de seguridad real
+# es que el usuario aprueba cada script en el plan.
+BLOCKED_OPS = {
+    "wm.quit_blender": "cierra Blender",
+    "wm.read_factory_settings": "borra las preferencias y el archivo de inicio",
+    "wm.read_factory_userpref": "borra las preferencias",
+    "wm.read_userpref": "puede recargar las preferencias y desactivar este puente",
+}
+
+
+def _blocked_exit(*_a, **_k):
+    raise RuntimeError("sys.exit() no está permitido en los scripts del asistente")
+
+
+# ---- modo vigilado (scripts autónomos, sin aprobación del usuario) ----
+# En el modo autónomo, además de BLOCKED_OPS, se bloquean módulos enteros de operadores
+# que salen de la escena, y un audit hook de Python corta en el momento cualquier intento
+# de escribir archivos, lanzar programas, usar la red o ctypes, venga de donde venga
+# (import, __import__, __subclasses__…). Lo que Blender hace por dentro en C no pasa por
+# los audit hooks: para eso están los operadores bloqueados y el sandbox.
+STRICT_OP_MODULES = {"wm", "preferences", "extensions", "script", "text", "file", "render",
+                     "image", "sound", "screen", "console", "export_scene", "export_mesh",
+                     "export_anim", "export_curve", "import_scene", "import_mesh",
+                     "import_anim", "import_curve"}
+_BLOCKED_EVENTS = (
+    "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty",
+    "os.startfile", "subprocess.Popen", "pty.spawn", "os.kill", "os.killpg",
+    "socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg", "socket.getaddrinfo",
+    "socket.gethostbyname", "os.remove", "os.rmdir", "os.rename", "os.truncate", "os.chmod",
+    "os.chown", "os.mkdir", "os.symlink", "os.link", "os.utime", "os.putenv", "os.unsetenv",
+    "shutil.rmtree", "shutil.move", "shutil.copyfile", "shutil.copytree", "shutil.chown",
+    "sys.addaudithook", "builtins.input", "builtins.breakpoint", "webbrowser.open",
+    "urllib.Request", "http.client.connect", "ftplib.connect", "smtplib.connect",
+    "sqlite3.connect", "ctypes.", "winreg.", "msvcrt.")
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+# un solo hook por proceso aunque el addon se recargue (los hooks no se pueden quitar)
+_GUARD = sys.__dict__.setdefault("_nemotron_guard", {"on": False, "thread": None, "blocked": []})
+
+
+def _audit(event, args):
+    g = sys.__dict__.get("_nemotron_guard")
+    if not g or not g["on"] or threading.get_ident() != g["thread"]:
+        return
+    if event == "open":
+        a = list(args) + [None, None, None]
+        path, mode, flags = a[0], a[1], a[2]
+        writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or \
+            (isinstance(flags, int) and flags & _WRITE_FLAGS)
+        if not writing:
+            return
+        what = f"escribir el archivo {path}"
+    elif any(event == e or (e.endswith(".") and event.startswith(e)) for e in _BLOCKED_EVENTS):
+        what = event
+    else:
+        return
+    g["blocked"].append(what)
+    raise PermissionError(f"Bloqueado por el modo autónomo: {what}")
+
+
+if not sys.__dict__.get("_nemotron_hook"):
+    sys.addaudithook(_audit)
+    sys._nemotron_hook = True
+
+
+@contextlib.contextmanager
+def guarded(strict: bool = False):
+    """Bloquea sys.exit y los operadores de BLOCKED_OPS mientras se ejecuta código.
+    Con strict (modo autónomo) bloquea también STRICT_OP_MODULES y activa la vigilancia."""
+    import bpy.ops as ops_mod
+    original_create = ops_mod._op_create_function
+    original_exit = sys.exit
+
+    def create(module, func):
+        key = f"{module}.{func}"
+        why = BLOCKED_OPS.get(key) or (
+            "sale de la escena (archivos, preferencias, interfaz u otro código)"
+            if strict and module in STRICT_OP_MODULES else None)
+        if why:
+            def blocked(*_a, **_k):
+                if strict:
+                    _GUARD["blocked"].append(f"bpy.ops.{key}")
+                raise RuntimeError(f"bpy.ops.{key} no está permitido en los scripts del "
+                                   f"asistente{' en modo autónomo' if strict else ''}: {why}")
+            return blocked
+        return original_create(module, func)
+
+    ops_mod._op_create_function = create
+    sys.exit = _blocked_exit
+    if strict:
+        _GUARD.update(on=True, thread=threading.get_ident(), blocked=[])
+    try:
+        yield
+    finally:
+        _GUARD["on"] = False
+        ops_mod._op_create_function = original_create
+        sys.exit = original_exit
+
+
+class ScriptExit(BaseException):
+    """exit()/quit() dentro de un script del asistente: termina el script, no Blender."""
+
+
+def _script_exit(*_a, **_k):
+    raise ScriptExit
+
+
+class ScriptTimeout(BaseException):
+    """Se lanza en el hilo principal cuando un script supera su tiempo (no la atrapa
+    un «except Exception» del propio script)."""
+
+
+def _interrupt(ident: int, exc):
+    import ctypes
+    ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(ident),
+                                               ctypes.py_object(exc) if exc else None)
+
+
+def _watchdog(ident: int, seconds: float, done: threading.Event, state: dict):
+    if done.wait(seconds):
+        return
+    with state["lock"]:
+        if not done.is_set():
+            state["fired"] = True
+            _interrupt(ident, ScriptTimeout)
+
+
+class _Tee(io.TextIOBase):
+    """Guarda lo escrito y lo pasa también a la consola de Blender (de capture_output)."""
+
+    def __init__(self, original):
+        self._buf, self._orig = io.StringIO(), original
+
+    def write(self, s):
+        with contextlib.suppress(Exception):
+            self._orig.write(s)
+        return self._buf.write(s)
+
+    def flush(self):
+        with contextlib.suppress(Exception):
+            self._orig.flush()
+
+    def getvalue(self):
+        return self._buf.getvalue()
+
+
+def cmd_run_script(code: str, label: str = "script", strict: bool = False,
+                   time_limit: float = 300):
+    if not scripts_allowed():
+        raise BridgeError("Ejecutar scripts está desactivado en las preferencias de Nemotron Bridge.")
+    if not isinstance(code, str) or not code.strip():
+        raise BridgeError("Script vacío.")
+    out = _Tee(sys.__stdout__ or sys.stdout)
+    ns = {"bpy": bpy, "__name__": "__nemotron__", "exit": _script_exit, "quit": _script_exit}
+    ok, err, timed_out = True, None, False
+    ident = threading.get_ident()
+    done, state = threading.Event(), {"lock": threading.Lock(), "fired": False}
+    timeout = max(1.0, min(float(time_limit or 300), 3600.0))
+    threading.Thread(target=_watchdog, args=(ident, timeout, done, state), daemon=True).start()
+    try:
+        try:
+            compiled = compile(code, "<script del asistente>", "exec")
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                    guarded(strict=bool(strict)), bpy.context.temp_override(**_ctx()):
+                exec(compiled, ns)
+        finally:
+            with state["lock"]:
+                done.set()
+    except ScriptExit:
+        pass                            # exit(): fin normal del script
+    except ScriptTimeout:
+        ok, timed_out = False, True
+        err = (f"Tiempo agotado: el script llevaba más de {timeout:g} s y se ha interrumpido "
+               "(¿un bucle infinito?). Lo que hizo hasta entonces se deshace con Ctrl+Z.")
+    except BaseException:       # noqa: BLE001 — el error vuelve al asistente (SystemExit incluido)
+        ok = False
+        tb = traceback.format_exc().splitlines()
+        # quitar los marcos del propio puente
+        start = next((i for i, line in enumerate(tb) if "<script del asistente>" in line), 1)
+        err = "\n".join(tb[:1] + tb[start:])[-MAX_OUTPUT:]
+    if state["fired"] and not timed_out:
+        _interrupt(ident, None)         # el aviso llegó tarde: se anula antes de que salte
+    _undo_push(f"Nemotron: {label}")
+    text = out.getvalue()
+    res = {"ok": ok, "output": text[-MAX_OUTPUT:], "error": err,
+           "undo": "Ctrl+Z en Blender deshace este script"}
+    if strict and _GUARD["blocked"]:
+        res["blocked"] = list(dict.fromkeys(_GUARD["blocked"]))[:20]
+        res["ok"] = False
+        res["error"] = (res["error"] or "") + ("\n" if res["error"] else "") + \
+            "Acciones bloqueadas por el modo autónomo: " + ", ".join(res["blocked"])
+    return res
+
+
+def cmd_checkpoint(directory: str, keep: int = 10):
+    """Copia de seguridad del archivo abierto (punto de restauración del modo autónomo)."""
+    d = Path(directory).expanduser()
+    d.mkdir(parents=True, exist_ok=True)
+    name = Path(bpy.data.filepath).stem if bpy.data.filepath else "sin_guardar"
+    path = d / f"{name}_{time.strftime('%Y%m%d-%H%M%S')}.blend"
+    with bpy.context.temp_override(**_ctx()):
+        bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, check_existing=False)
+    if not path.exists():
+        raise BridgeError("No se pudo guardar el punto de restauración.")
+    olds = sorted(d.glob("*.blend"), key=os.path.getmtime)
+    for f in olds[:-max(1, int(keep))]:
+        with contextlib.suppress(OSError):
+            f.unlink()
+    return {"path": str(path)}
+
+
+def cmd_run_operator(idname: str, properties: dict | None = None, label: str = ""):
+    if not scripts_allowed():
+        raise BridgeError("Ejecutar acciones está desactivado en las preferencias de Nemotron Bridge.")
+    if not isinstance(idname, str) or idname.count(".") != 1:
+        raise BridgeError("idname debe tener la forma «modulo.operador».")
+    if idname in BLOCKED_OPS:
+        raise BridgeError(f"{idname} no está permitido: {BLOCKED_OPS[idname]}.")
+    mod, name = idname.split(".")
+    op = getattr(getattr(bpy.ops, mod, None), name, None)
+    try:
+        op.get_rna_type()
+    except (AttributeError, KeyError):
+        raise BridgeError(f"No existe el operador {idname}.") from None
+    props = properties if isinstance(properties, dict) else {}
+    out = _Tee(sys.__stdout__ or sys.stdout)
+    with contextlib.redirect_stdout(out), bpy.context.temp_override(**_ctx()):
+        if not op.poll():
+            raise BridgeError(f"{idname} no se puede ejecutar ahora (poll() falló: modo u objeto "
+                              "activo incorrectos).")
+        try:
+            result = op("EXEC_DEFAULT", **props)
+        except (TypeError, RuntimeError) as e:
+            raise BridgeError(f"{idname}: {e}") from None
+    _undo_push(f"Nemotron: {label or idname}")
+    return {"result": sorted(result), "output": out.getvalue()[-MAX_OUTPUT:]}
+
+
+AREA_TYPES = ("VIEW_3D", "IMAGE_EDITOR", "UV", "ShaderNodeTree", "CompositorNodeTree",
+              "GeometryNodeTree", "TextureNodeTree", "SEQUENCE_EDITOR", "CLIP_EDITOR",
+              "DOPESHEET_EDITOR", "GRAPH_EDITOR", "NLA_EDITOR", "TEXT_EDITOR", "CONSOLE",
+              "INFO", "OUTLINER", "PROPERTIES", "SPREADSHEET")
+
+
+def _find_area(ui_type: str):
+    """La ventana y el área más grande de ese tipo (elección del add-on de Blender Lab)."""
+    for win in bpy.context.window_manager.windows:
+        areas = sorted((a for a in win.screen.areas if a.ui_type == ui_type),
+                       key=lambda a: -(a.width * a.height))
+        if areas:
+            return win, areas[0]
+    return None, None
+
+
+def cmd_screenshot(area: str = "VIEW_3D", clean: bool = False):
+    """Captura a un PNG temporal: un área (por tipo), la ventana entera (area="WINDOW") o,
+    con clean=True, un render rápido de la vista 3D sin interfaz (render.opengl)."""
+    if bpy.app.background:
+        raise BridgeError("No hay capturas en modo sin interfaz.")
+    path = Path(SHARE_DIR or tempfile.gettempdir()) / f"nemotron_capture_{os.getpid()}.png"
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+    wm = bpy.context.window_manager
+    try:
+        if area == "WINDOW":
+            if not wm.windows:
+                raise BridgeError("No hay ninguna ventana.")
+            win = wm.windows[0]
+            with bpy.context.temp_override(window=win, screen=win.screen):
+                bpy.ops.screen.screenshot(filepath=str(path))
+        else:
+            if area not in AREA_TYPES:
+                raise BridgeError(f"Área no válida. Opciones: WINDOW, {', '.join(AREA_TYPES)}")
+            win, ar = _find_area("VIEW_3D" if clean else area)
+            if ar is None:
+                shown = sorted({a.ui_type for w in wm.windows for a in w.screen.areas})
+                raise BridgeError(f"No hay ningún área {area} abierta. Hay: {', '.join(shown)}")
+            region = next((r for r in ar.regions if r.type == "WINDOW"), None)
+            with bpy.context.temp_override(window=win, screen=win.screen, area=ar, region=region):
+                if clean:
+                    bpy.ops.render.opengl(view_context=True)
+                    img = bpy.data.images.get("Render Result")
+                    if img is None:
+                        raise BridgeError("No se pudo renderizar la vista 3D.")
+                    img.save_render(str(path))
+                else:
+                    bpy.ops.screen.screenshot_area(filepath=str(path))
+    except RuntimeError as e:
+        raise BridgeError(f"No se pudo capturar: {e}") from None
+    if not path.exists():
+        raise BridgeError("No se pudo capturar.")
+    return {"path": str(path), "area": "VIEW_3D" if clean else area, "clean": bool(clean)}
+
+
+# ---- API de este mismo Blender (introspección RNA: siempre coincide con la versión) ----
+MAX_API_ITEMS = 150
+
+
+def _prop_info(p) -> dict:
+    d = {"name": p.identifier, "type": p.type}
+    if p.description:
+        d["description"] = p.description[:160]
+    if p.is_readonly:
+        d["readonly"] = True
+    if p.type in ("POINTER", "COLLECTION") and p.fixed_type:
+        d["of"] = p.fixed_type.identifier
+    if p.type == "ENUM":
+        d["items"] = [i.identifier for i in p.enum_items][:40] or "(dinámico)"
+        if p.is_enum_flag:
+            d["flag"] = True
+    if getattr(p, "is_array", False) and getattr(p, "array_length", 0):
+        d["array"] = p.array_length
+    if p.type in ("INT", "FLOAT") and not getattr(p, "is_array", False):
+        with contextlib.suppress(Exception):
+            d["range"] = [p.hard_min, p.hard_max]
+    if p.subtype not in ("NONE", ""):
+        d["subtype"] = p.subtype
+    return d
+
+
+def _ops_index() -> list[str]:
+    out = []
+    for mod in dir(bpy.ops):
+        if mod.startswith("_"):
+            continue
+        sub = getattr(bpy.ops, mod)
+        out += [f"{mod}.{n}" for n in dir(sub) if not n.startswith("_")]
+    return out
+
+
+_NOT_DATA = re.compile(r"_(OT|PT|UL|MT|HT|GT|GGT|AST|FH|KSI)_")
+
+
+def _data_types() -> list[str]:
+    """Tipos de datos de bpy.types (sin clases de operadores, paneles, menús…)."""
+    return [t for t in dir(bpy.types) if not t.startswith("_") and not _NOT_DATA.search(t)]
+
+
+def cmd_ops_exist(names: list):
+    """Qué operadores de la lista no existen, con los más parecidos."""
+    import difflib
+    index = None
+    missing = {}
+    for n in names if isinstance(names, list) else []:
+        mod, _, op = str(n).partition(".")
+        try:
+            getattr(getattr(bpy.ops, mod), op).get_rna_type()
+            continue
+        except (AttributeError, KeyError):
+            pass
+        index = index or _ops_index()
+        same_mod = [o for o in index if o.startswith(mod + ".")]
+        close = difflib.get_close_matches(n, same_mod, n=3, cutoff=0.5) or \
+            difflib.get_close_matches(n, index, n=3, cutoff=0.6)
+        missing[n] = close
+    return {"missing": missing}
+
+
+def cmd_api(name: str = "", search: str = ""):
+    """Propiedades y funciones de un tipo de bpy.types (o una propiedad suelta: Tipo.prop),
+    parámetros de un operador (bpy.ops.modulo.op), o búsqueda por nombre."""
+    if search:
+        q = search.lower().replace("bpy.types.", "").replace("bpy.ops.", "")
+        types = [t for t in _data_types() if q in t.lower()]
+        ops = [o for o in _ops_index() if q in o.lower()]
+        return {"types": types[:60], "operators": ops[:60],
+                "note": "Usa name con uno de estos para ver el detalle."}
+    if not name:
+        raise BridgeError("Indica name (p. ej. PoseBone, PoseBone.rotation_mode, "
+                          "bpy.ops.armature.symmetrize) o search.")
+    n = name.strip().removeprefix("bpy.types.")
+    if n.startswith("bpy.ops.") or ("." in n and n.split(".")[0] in dir(bpy.ops)
+                                    and n.split(".")[0] not in dir(bpy.types)):
+        mod, _, op = n.removeprefix("bpy.ops.").partition(".")
+        try:
+            rna = getattr(getattr(bpy.ops, mod), op).get_rna_type()
+        except (AttributeError, KeyError):
+            raise BridgeError(f"No existe el operador bpy.ops.{mod}.{op}.") from None
+        return {"operator": f"bpy.ops.{mod}.{op}", "description": rna.description,
+                "properties": [_prop_info(p) for p in rna.properties
+                               if p.identifier != "rna_type"][:MAX_API_ITEMS]}
+    tname, _, prop = n.partition(".")
+    cls = getattr(bpy.types, tname, None)
+    if cls is None:                         # «bone» → Bone
+        exact = [t for t in _data_types() if t.lower() == tname.lower()]
+        if exact:
+            tname = exact[0]
+            cls = getattr(bpy.types, tname)
+    if cls is None or not hasattr(cls, "bl_rna"):
+        import difflib
+        data = _data_types()
+        close = [t for t in data if tname.lower() in t.lower()][:10]
+        close += [t for t in difflib.get_close_matches(tname, data, n=5, cutoff=0.6)
+                  if t not in close]
+        raise BridgeError(f"No existe bpy.types.{tname}." + (f" Parecidos: {', '.join(close)}"
+                                                             if close else ""))
+    rna = cls.bl_rna
+    if prop:
+        p = rna.properties.get(prop)
+        if p is None:
+            raise BridgeError(f"{tname} no tiene la propiedad «{prop}».")
+        return {"type": tname, "property": _prop_info(p)}
+    funcs = []
+    for f in rna.functions:
+        if f.identifier.startswith("bl_system"):
+            continue
+        funcs.append({"name": f.identifier, "description": f.description[:160],
+                      "params": [f"{x.identifier}: {x.type}{'' if x.is_required else '?'}"
+                                 for x in f.parameters if not x.is_output],
+                      "returns": [x.identifier for x in f.parameters if x.is_output]})
+    props = [_prop_info(p) for p in rna.properties if p.identifier != "rna_type"]
+    res = {"type": tname, "description": rna.description,
+           "base": rna.base.identifier if rna.base else None,
+           "properties": props[:MAX_API_ITEMS], "functions": funcs[:60]}
+    if len(props) > MAX_API_ITEMS:
+        res["note"] = f"Solo {MAX_API_ITEMS} de {len(props)} propiedades."
+    return res
+
+
+# ---- resumen del archivo .blend (inspirado en las herramientas de Blender Lab) ----
+_FILE_COLLS = ("images", "libraries", "sounds", "movieclips", "fonts", "cache_files", "volumes")
+
+
+def cmd_file():
+    data = bpy.data
+    counts, orphans = {}, {}
+    for p in data.bl_rna.properties:
+        if p.type != "COLLECTION":
+            continue
+        coll = getattr(data, p.identifier, None)
+        try:
+            n = len(coll)
+        except TypeError:
+            continue
+        if n:
+            counts[p.identifier] = n
+            lonely = [i.name for i in coll if getattr(i, "users", 1) == 0
+                      and not getattr(i, "use_fake_user", False)]
+            if lonely:
+                orphans[p.identifier] = lonely[:20]
+    missing = []
+    for attr in _FILE_COLLS:
+        for item in getattr(data, attr, []):
+            fp = getattr(item, "filepath", "")
+            if not fp or getattr(item, "packed_file", None):
+                continue
+            if attr == "images" and getattr(item, "source", "FILE") not in ("FILE", "SEQUENCE", "TILED"):
+                continue
+            if not os.path.exists(bpy.path.abspath(fp, library=getattr(item, "library", None))):
+                missing.append({"type": attr, "name": item.name, "path": fp})
+    libs = []
+    for lib in data.libraries:
+        linked = sum(1 for attr in ("objects", "collections", "meshes", "armatures", "materials",
+                                    "actions", "node_groups")
+                     for i in getattr(data, attr) if i.library == lib)
+        libs.append({"name": lib.name, "path": lib.filepath, "linked_ids": linked})
+    res = {"file": data.filepath or "(sin guardar)", "unsaved_changes": data.is_dirty,
+           "saved_with": ".".join(map(str, data.version)), "datablocks": counts,
+           "missing_files": missing[:50], "libraries": libs}
+    if data.filepath and os.path.exists(data.filepath):
+        res["size_mb"] = round(os.path.getsize(data.filepath) / 1e6, 1)
+    if orphans:
+        res["orphans"] = orphans
+    return res
+
+
+COMMANDS = {"ping": cmd_ping, "scene": cmd_scene, "armature": cmd_armature, "mesh": cmd_mesh,
+            "operators": cmd_operators, "run_script": cmd_run_script,
+            "run_operator": cmd_run_operator, "screenshot": cmd_screenshot,
+            "api": cmd_api, "file": cmd_file, "ops_exist": cmd_ops_exist,
+            "checkpoint": cmd_checkpoint}
+READ_ONLY = ("ping", "scene", "armature", "mesh", "operators", "api", "file", "ops_exist")
+
+
+def _cli(argv) -> int:
+    """blender -b archivo.blend --command nemotron_bridge <consulta> '<json>' (solo lectura)."""
+    def out(obj):
+        print("NMJSON:" + json.dumps(obj, ensure_ascii=False, default=str))
+    if not argv or argv[0] not in READ_ONLY:
+        out({"ok": False, "error": f"Consulta no válida. Opciones: {', '.join(READ_ONLY)}"})
+        return 1
+    try:
+        args = json.loads(argv[1]) if len(argv) > 1 else {}
+        if not isinstance(args, dict):
+            raise ValueError("los argumentos deben ser un objeto JSON")
+        out({"ok": True, "result": COMMANDS[argv[0]](**args)})
+        return 0
+    except BaseException as e:      # noqa: BLE001
+        out({"ok": False, "error": f"{type(e).__name__}: {e}"})
+        return 1
+
+
+# ================================================================ interfaz
+class NemotronBridgePrefs(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    allow_scripts: bpy.props.BoolProperty(
+        name="Permitir scripts y acciones",
+        description="Deja que el asistente ejecute los scripts y operadores que apruebes en su plan",
+        default=True)
+    autostart: bpy.props.BoolProperty(
+        name="Conectar al abrir Blender", default=True)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "autostart")
+        col.prop(self, "allow_scripts")
+        col.label(text=f"Clave: {CONFIG}")
+
+
+class NEMOTRON_OT_toggle(bpy.types.Operator):
+    bl_idname = "nemotron_bridge.toggle"
+    bl_label = "Conectar / desconectar"
+    bl_description = "Arranca o para el puente con Nemotron Manager"
+
+    def execute(self, context):
+        if _server and _server.running:
+            stop_server()
+            self.report({"INFO"}, "Puente parado")
+        else:
+            err = start_server()
+            if err:
+                self.report({"ERROR"}, err)
+                return {"CANCELLED"}
+            self.report({"INFO"}, f"Escuchando en {_server.where}")
+        return {"FINISHED"}
+
+
+class NEMOTRON_PT_panel(bpy.types.Panel):
+    bl_label = "Nemotron"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Nemotron"
+
+    def draw(self, context):
+        col = self.layout.column()
+        on = bool(_server and _server.running)
+        col.label(text=("Conectado" + (" · aislado" if SANDBOXED else "")) if on
+                  else "Desconectado", icon="LINKED" if on else "UNLINKED")
+        col.operator(NEMOTRON_OT_toggle.bl_idname, text="Desconectar" if on else "Conectar")
+        p = _prefs()
+        if p:
+            col.prop(p, "allow_scripts")
+
+
+CLASSES = (NemotronBridgePrefs, NEMOTRON_OT_toggle, NEMOTRON_PT_panel)
+
+
+def _autostart():
+    p = _prefs()
+    if p is None or p.autostart:
+        err = start_server()
+        if err:
+            print(f"[Nemotron Bridge] {err}")
+    return None
+
+
+_cli_handles = []
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    with contextlib.suppress(Exception):
+        _cli_handles.append(bpy.utils.register_cli_command("nemotron_bridge", _cli))
+    if not bpy.app.background:
+        bpy.app.timers.register(_autostart, first_interval=1.0)
+
+
+def unregister():
+    for h in _cli_handles:
+        with contextlib.suppress(Exception):
+            bpy.utils.unregister_cli_command(h)
+    _cli_handles.clear()
+    stop_server()
+    for c in reversed(CLASSES):
+        with contextlib.suppress(RuntimeError):     # p. ej. ya quitada por otra copia
+            bpy.utils.unregister_class(c)

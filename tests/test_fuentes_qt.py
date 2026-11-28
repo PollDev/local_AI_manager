@@ -189,6 +189,22 @@ def test_elegir_otra_cuantizacion_si_no_hay_archivos(dialog):
     assert dlg.cfg["custom_models"] == []
 
 
+def test_elegir_en_fila_del_catalogo(dialog, monkeypatch):
+    """Una fila del catálogo cuyo repo no tiene esa cuantización (p. ej. solo UD-…)."""
+    import nm_downloads
+    make, _root, _tmp = dialog
+    monkeypatch.setattr(nm_downloads, "CATALOG", [dict(nm_downloads.CATALOG[0], pattern=r"Q8_0\.gguf$",
+                                                       quant="Q8_0")])
+    dlg = make()
+    e = dlg._entries()[0]
+    assert dlg._model_state(e)[0] == "missing"
+    dlg._ask_quant = lambda repo, quants, exclude=(): quants[0][0]
+    dlg._rechoose_quant(e)
+    assert dlg.cfg["catalog_quant"] == {"demo": "Q4_K_M"}
+    e = dlg._entries()[0]
+    assert e["quant"] == "Q4_K_M" and dlg._model_state(e)[0] == "absent"
+
+
 @pytest.fixture
 def http_ok(monkeypatch):
     """El servidor de pruebas es http://: responder «sí» al aviso de conexión sin cifrar."""

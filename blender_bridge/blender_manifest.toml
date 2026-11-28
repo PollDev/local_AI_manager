@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "nemotron_bridge"
+version = "1.0.0"
+name = "Nemotron Bridge"
+tagline = "Conecta Blender con el asistente local de Nemotron Manager"
+maintainer = "Poll"
+type = "add-on"
+tags = ["System", "Development"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Servidor local en 127.0.0.1 para el asistente"
+files = "Lee su clave de ~/.config y guarda capturas del viewport"

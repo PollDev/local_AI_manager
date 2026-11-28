@@ -5,6 +5,7 @@ Nemotron Manager — gestor gráfico para llama-server (llama.cpp).
 Arranca y para llama-server, elige modelo .gguf, parámetros por perfil
 (torre / portátil), muestra estado, VRAM y log. Todo en local.
 """
+import json
 import os
 import shlex
 import socket
@@ -24,8 +25,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nm_common import (APP_ID, describe_sampling, engine_lib_dirs, expand,  # noqa: E402
-                       find_models, load_config, port_in_use, sampling_for, save_config,
-                       server_binary)
+                       find_mmproj, find_models, load_config, port_in_use, sampling_for,
+                       save_config, server_binary, vision_args)
 from nm_assistant import AssistantTab  # noqa: E402
 from nm_downloads import DownloadsDialog  # noqa: E402
 
@@ -76,6 +77,8 @@ class MainWindow(QMainWindow):
         self.health_pending = False
         self.current_profile = None
         self._args_model = None       # modelo cuyos args muestra ahora «Args extra»
+        self.vision_started = False   # se arrancó con --mmproj
+        self.vision_ok = False        # el servidor confirma que acepta imágenes
 
         # proceso llama-server
         self.proc = QProcess(self)
@@ -167,6 +170,26 @@ class MainWindow(QMainWindow):
         self.extra_edit.setToolTip("Se guardan con cada modelo: al cambiar de modelo se "
                                    "cargan los suyos")
         form.addRow("Args extra:", self.extra_edit)
+
+        vis_row = QHBoxLayout()
+        self.vision_chk = QCheckBox("Activar", toolTip=(
+            "Arranca con el proyector de visión (--mmproj) para que el asistente pueda ver "
+            "imágenes. Ocupa VRAM extra (unos 0,6–0,9 GB)."))
+        self.mmproj_combo = QComboBox(toolTip="Proyector de visión (mmproj) de este modelo")
+        self.mmproj_cpu_chk = QCheckBox("Proyector en CPU", toolTip=(
+            "--no-mmproj-offload: no ocupa VRAM, pero cada imagen tarda más"))
+        self.vision_hint = QLabel()
+        self.vision_hint.setStyleSheet("color: #888;")
+        vis_row.addWidget(self.vision_chk)
+        vis_row.addWidget(self.mmproj_combo)
+        vis_row.addSpacing(12)
+        vis_row.addWidget(self.mmproj_cpu_chk)
+        vis_row.addWidget(self.vision_hint)
+        vis_row.addStretch()
+        form.addRow("Visión:", vis_row)
+        for w in (self.vision_chk, self.mmproj_cpu_chk):
+            w.toggled.connect(self._store_vision)
+        self.mmproj_combo.currentIndexChanged.connect(self._store_vision)
         self.sampling_label = QLabel()
         self.sampling_label.setToolTip(
             "Valores que envía el asistente en cada petición, según el modelo y el "
@@ -175,6 +198,7 @@ class MainWindow(QMainWindow):
         form.addRow("Muestreo:", self.sampling_label)
         self.model_combo.currentIndexChanged.connect(self._sync_model_args)
         self.model_combo.currentIndexChanged.connect(self._update_sampling)
+        self.model_combo.currentIndexChanged.connect(self._sync_vision)
         self.reasoning_chk.toggled.connect(self._update_sampling)
         self.extra_edit.textChanged.connect(self._update_sampling)
         root.addWidget(self.params_box)
@@ -228,10 +252,12 @@ class MainWindow(QMainWindow):
         root.addWidget(self.log_section)
 
         root.addStretch()
-        self.assistant = AssistantTab(self)
+        self.assistant = AssistantTab(self, mode="files")
+        self.blender_assistant = AssistantTab(self, mode="blender")
         self.tabs = QTabWidget()
         self.tabs.addTab(central, "Servidor")
-        self.tabs.addTab(self.assistant, "Asistente")
+        self.tabs.addTab(self.assistant, "Asistente de archivos")
+        self.tabs.addTab(self.blender_assistant, "Asistente de Blender")
         self.setCentralWidget(self.tabs)
         self.resize(820, 680)
         self.statusBar()
@@ -347,6 +373,7 @@ class MainWindow(QMainWindow):
         self.model_combo.blockSignals(False)
         self._sync_model_args()
         self._update_sampling()
+        self._sync_vision()
 
     # ------------------------------------------------------- args por modelo
     def _model_key(self, path) -> str:
@@ -385,6 +412,42 @@ class MainWindow(QMainWindow):
                 save_config(self.cfg)
             except OSError as e:
                 self.statusBar().showMessage(f"No se pudo guardar la config: {e}", 5000)
+
+    # --------------------------------------------------------------- visión
+    def _sync_vision(self, *_):
+        """Rellena la fila Visión con los mmproj de la carpeta del modelo elegido."""
+        model = self.model_combo.currentData()
+        found = find_mmproj(model) if model else []
+        saved = self.cfg.get("model_vision", {}).get(self._model_key(model), {})
+        widgets = (self.vision_chk, self.mmproj_combo, self.mmproj_cpu_chk)
+        for w in widgets:
+            w.blockSignals(True)
+        self.mmproj_combo.clear()
+        for p in found:
+            self.mmproj_combo.addItem(p.name, str(p))
+        idx = self.mmproj_combo.findText(saved.get("mmproj", ""))
+        self.mmproj_combo.setCurrentIndex(max(idx, 0))
+        self.vision_chk.setChecked(bool(found) and saved.get("enabled", True))
+        self.mmproj_cpu_chk.setChecked(bool(saved.get("cpu", False)))
+        for w in widgets:
+            w.setVisible(bool(found))
+            w.blockSignals(False)
+        self.mmproj_combo.setEnabled(len(found) > 1)
+        self.vision_hint.setVisible(not found)
+        self.vision_hint.setText("Sin proyector de visión (Descargas → «＋ Visión», o pon el "
+                                 "mmproj en la carpeta del modelo)")
+
+    def _store_vision(self, *_):
+        key = self._model_key(self.model_combo.currentData())
+        if not key or self.mmproj_combo.count() == 0:
+            return
+        self.cfg.setdefault("model_vision", {})[key] = {
+            "enabled": self.vision_chk.isChecked(),
+            "mmproj": self.mmproj_combo.currentText(),
+            "cpu": self.mmproj_cpu_chk.isChecked()}
+
+    def vision_ready(self) -> bool:
+        return self.state == READY and self.vision_ok
 
     # ------------------------------------------------------------ servidor
     def _toggle_server(self):
@@ -430,7 +493,15 @@ class MainWindow(QMainWindow):
             args += ["-np", "1"]          # un solo usuario: menos VRAM en cachés
         if not self.reasoning_chk.isChecked():
             args += ["--reasoning-budget", "0"]
+        vis = vision_args(self.mmproj_combo.currentData(), self.vision_chk.isChecked()
+                          and self.mmproj_combo.count() > 0,
+                          self.mmproj_cpu_chk.isChecked(), extra)
+        args += vis
         args += extra
+        # con un --mmproj puesto a mano en Args extra, la visión también cuenta
+        self.vision_started = bool(vis) or any(a.split("=", 1)[0] in ("--mmproj", "-mm")
+                                               for a in extra)
+        self.vision_ok = False
 
         self.log.clear()
         self._log("$ " + " ".join(shlex.quote(a) for a in [binary, *args]) + "\n")
@@ -473,14 +544,16 @@ class MainWindow(QMainWindow):
             self._set_state(ERROR)
             self._log(f"\n[manager] llama-server terminó (código {code}).\n")
             if "out of memory" in self.log.toPlainText():
-                self._log("[manager] Falta VRAM. Prueba: bajar el contexto, poner GPU en Auto "
-                          "o cerrar programas que usen la GPU.\n")
+                tip = ", marcar «Proyector en CPU»" if self.vision_started else ""
+                self._log("[manager] Falta VRAM. Prueba: bajar el contexto, poner GPU en Auto"
+                          f"{tip} o cerrar programas que usen la GPU.\n")
                 self.statusBar().showMessage("Sin VRAM suficiente — baja el contexto o pon GPU en Auto.")
             else:
                 self.statusBar().showMessage("llama-server se cerró inesperadamente — mira el log.")
             self.log_section.set_open(True)
         self.stopping = False
         self.active_port = None
+        self.vision_ok = False
         QTimer.singleShot(300, self._poll_vram)
 
     def _on_proc_error(self, err):
@@ -521,8 +594,30 @@ class MainWindow(QMainWindow):
             return
         if code == 200 and self.state != READY:
             self._set_state(READY)
+            self.vision_ok = self.vision_started
             self.statusBar().showMessage(
                 f"Modelo cargado — API en http://127.0.0.1:{self.active_port}/v1", 6000)
+            req = QNetworkRequest(QUrl(f"http://127.0.0.1:{self.active_port}/props"))
+            req.setTransferTimeout(3000)
+            props = self.net.get(req)
+            props.finished.connect(lambda r=props: self._on_props(r))
+
+    def _on_props(self, reply):
+        """El servidor dice si acepta imágenes (modalities.vision en /props)."""
+        try:
+            data = json.loads(bytes(reply.readAll()).decode("utf-8", "replace"))
+            mods = data.get("modalities")
+            if isinstance(mods, dict) and "vision" in mods:
+                self.vision_ok = bool(mods["vision"])
+        except (ValueError, AttributeError):
+            pass
+        finally:
+            reply.deleteLater()
+        if self.vision_started and not self.vision_ok:
+            self._log("[manager] Se pasó --mmproj pero el servidor no acepta imágenes: "
+                      "¿el proyector es de otro modelo?\n")
+        if self.vision_ok and self.state == READY:
+            self.state_label.setText("● Listo · 👁 visión")
 
     # --------------------------------------------------------------- VRAM
     def _poll_vram(self):
@@ -611,6 +706,7 @@ class MainWindow(QMainWindow):
         self.dl_dialog = DownloadsDialog(self.cfg, self.net, self)
         self.dl_dialog.modelsChanged.connect(self._on_models_downloaded)
         self.dl_dialog.modelsChanged.connect(self.assistant.refresh_voice_models)
+        self.dl_dialog.modelsChanged.connect(self.blender_assistant.refresh_voice_models)
         self.dl_dialog.engineChanged.connect(
             lambda: self.statusBar().showMessage("Motor llama.cpp listo.", 4000))
         self.dl_dialog.show()
@@ -642,8 +738,14 @@ class MainWindow(QMainWindow):
                 return
             self.stop_server(blocking=True)
         self.assistant.shutdown()
+        self.blender_assistant.shutdown()
         self._save_profile()
         event.accept()
+
+    def current_assistant(self):
+        """La pestaña de asistente abierta (la de archivos si se está en Servidor)."""
+        tab = self.tabs.currentWidget()
+        return tab if isinstance(tab, AssistantTab) else self.assistant
 
 
 # ------------------------------------------------------------------ main
@@ -674,7 +776,7 @@ def main() -> int:
         msg = bytes(c.readAll())
         c.deleteLater()
         if msg == b"talk":
-            win.assistant.toggle_talk()          # sin traer la ventana al frente
+            win.current_assistant().toggle_talk()   # sin traer la ventana al frente
         else:
             win.bring_to_front()
 

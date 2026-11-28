@@ -245,4 +245,5 @@ def test_args_extra_por_modelo(qapp, tmp_path, monkeypatch):
     finally:
         w.vram_timer.stop()
         w.assistant.shutdown()
+        w.blender_assistant.shutdown()
         w.deleteLater()

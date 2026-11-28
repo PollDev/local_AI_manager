@@ -45,6 +45,24 @@ if ! "$PY" -c "import PySide6" 2>/dev/null; then
     "$PY" -m pip install PySide6
 fi
 
+echo "→ Comprobando docutils (buscador de la documentación de Blender)…"
+if ! "$PY" -c "import docutils" 2>/dev/null; then
+    "$PY" -m pip install --quiet docutils || echo "  ⚠ Sin docutils no funcionará blender_docs."
+fi
+
+echo "→ Comprobando bubblewrap (para abrir Blender aislado)…"
+if ! command -v bwrap >/dev/null 2>&1; then
+    echo "  ⚠ Falta bubblewrap: sin él no se puede aislar Blender (ni usar el modo autónomo)."
+    echo "    Instálalo con: sudo apt install bubblewrap"
+elif ! bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid true 2>/dev/null; then
+    echo "  ⚠ AppArmor no deja a bwrap crear el sandbox. Arréglalo una vez con:"
+    echo "    sudo apt install apparmor-profiles apparmor-utils"
+    echo "    sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/"
+    echo "    sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
+else
+    echo "  ✓ bwrap puede aislar Blender"
+fi
+
 echo "→ Comprobando dependencias de voz (opcionales)…"
 if ! "$PY" -c "import faster_whisper, piper" 2>/dev/null; then
     if ask "¿Instalar soporte de voz (faster-whisper + piper-tts, ~300 MB)?"; then
@@ -66,7 +84,14 @@ fi
 echo "→ Copiando la app a $APP_DIR"
 mkdir -p "$APP_DIR"
 rm -f "$APP_DIR"/nm_*.py                 # sin restos de versiones anteriores
+rm -rf "$APP_DIR"/blender_bridge "$APP_DIR"/blender_docs
 cp "$SRC"/nemotron_manager.py "$SRC"/nm_*.py "$APP_DIR"/
+mkdir -p "$APP_DIR"/blender_bridge                 # extensión para Blender (Nemotron Bridge)
+cp "$SRC"/blender_bridge/__init__.py "$SRC"/blender_bridge/blender_manifest.toml "$APP_DIR"/blender_bridge/
+# documentación de Blender (API + manual) y su buscador, de Blender Lab MCP (GPL-3.0-or-later)
+cp -r "$SRC"/blender_docs "$APP_DIR"/
+find "$APP_DIR"/blender_docs -name "__pycache__" -type d -prune -exec rm -rf {} +
+cp "$SRC"/LICENSE "$SRC"/NOTICE.md "$APP_DIR"/ 2>/dev/null || true
 
 echo "→ Creando el lanzador $LAUNCHER"
 mkdir -p "$(dirname "$LAUNCHER")"
