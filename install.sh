@@ -22,6 +22,7 @@ ask() {  # ask "pregunta" -> 0 si sí (por defecto sí)
 # muere por SIGPIPE, lo que daba por ausente una librería que sí estaba.
 has_lib() { ldconfig -p | grep -F "$1" >/dev/null; }
 
+echo "Nemotron Manager $(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
 echo "→ Comprobando Python y venv…"
 if ! python3 -c "import venv, ensurepip" 2>/dev/null; then
     PYVER="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
@@ -107,6 +108,7 @@ cp "$SRC"/blender_bridge/__init__.py "$SRC"/blender_bridge/blender_manifest.toml
 cp -r "$SRC"/blender_docs "$APP_DIR"/
 find "$APP_DIR"/blender_docs -name "__pycache__" -type d -prune -exec rm -rf {} +
 cp "$SRC"/LICENSE "$SRC"/NOTICE.md "$APP_DIR"/ 2>/dev/null || true
+cp "$SRC"/VERSION "$APP_DIR"/ 2>/dev/null || echo "dev" > "$APP_DIR"/VERSION
 
 echo "→ Creando el lanzador $LAUNCHER"
 mkdir -p "$(dirname "$LAUNCHER")"

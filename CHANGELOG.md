@@ -1,0 +1,108 @@
+# Cambios
+
+Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
+
+### 1.11.1
+- Repositorio git con el historial reconstruido desde los zips (una etiqueta por versión: `v1.0`, `v1.2`, `v1.3.2`, `v1.10.1`, `v1.11`).
+- Número de versión en la app: archivo `VERSION`, título de la ventana, `nemotron-manager --version` y en la cabecera del instalador.
+- `CHANGELOG.md` aparte del README.
+- `tools/release.sh`: genera el zip de instalación desde una etiqueta de git (`dist/nemotron_installer_X_Y_Z.zip`).
+
+### 1.11
+- **Órdenes rápidas** (pestaña **Órdenes**): abrir apps y webs, buscar, música, volumen y cerrar ventanas, estilo Siri. Reglas en español sin modelo y, si no encajan, el modelo elige una acción de una lista cerrada.
+- Las webs van al navegador por defecto del sistema; con el navegador abierto, en una pestaña nueva de su ventana.
+- En las pestañas de asistente, lo que es claramente una orden se ejecuta al momento (⚡); `--talk` desde Servidor u Órdenes va a las órdenes.
+- `nemotron-manager --do "orden"` para atajos de teclado (funciona también con la app cerrada).
+- El instalador ofrece `wmctrl` y `playerctl`.
+
+### 1.10.1
+- Modo autónomo: ya no pide confirmación en cada paso; si lo hace, la app le dice que siga (hasta 3 veces por tarea).
+- Receta de skinning en el prompt; `exit()` termina el script (antes la política lo bloqueaba y perdía intentos).
+- Puente 1.3: la consulta de armature y de malla vuelca antes los datos del modo edición (antes podía decir «0 huesos»).
+
+### 1.10
+- Pestañas separadas: **Asistente de archivos** y **Asistente de Blender**, cada una con su prompt, herramientas, conversación, plan y voz.
+- Asistente de Blender: cabecera de estado, selector Propuestas / 🤖 Autónomo, carpetas de trabajo propias, «Abrir .blend…», «Restauración…» y pestaña **Actividad** con lo que ha ejecutado el modo autónomo.
+
+### 1.9.1
+- Modo autónomo: el prompt ya no le dice «no ejecutas nada» ni «todo va al plan». Si propone un script solo `bpy`, se ejecuta en el acto, y la autocorrección le pide ejecutar, no proponer.
+- Un script autónomo que funciona ya no aparece como «✗ None»; el que falla muestra su error.
+- Receta en el prompt para crear un armature y añadirle huesos (objeto activo y luego modo edición).
+- Aviso cuando el asistente pide aprobar un plan vacío; el resumen de la escena dice qué tipo de objeto ha filtrado.
+
+### 1.9
+- **Modo autónomo** (🤖): ejecuta él mismo los scripts «solo bpy» y comprueba el resultado; lo demás va al plan. Con vigilancia en ejecución (audit hooks), 60 s por script, punto de restauración por tarea y límite de 30 scripts.
+- **Blender aislado** (🛡) con bubblewrap al abrirlo desde el asistente; `blender_inspect_file` siempre aislado. Puente por socket de archivo y estado «aislado / sin aislar».
+- **Advertencias** en el plan y en el diálogo de Aplicar para los scripts que salen de `bpy`. Límite de 300 s también para los scripts aprobados.
+- El instalador comprueba `bwrap` y AppArmor.
+
+### 1.8.1
+- Responder «sí» en el chat con cambios pendientes abre Aplicar (antes llegaba al modelo, que decía haberlo ejecutado sin hacerlo). Aviso de cambios esperando en el plan.
+- Un script de Blender que falla se reenvía solo al modelo para que lo corrija; el error indica que está «justo encima» en el chat.
+- Los `bpy.ops` de un script se comprueban contra tu Blender al proponerlo; el prompt pide la API de datos en vez de `bpy.ops`.
+- `blender_api`: «bone» encuentra `Bone`; los parecidos y la búsqueda ya no incluyen clases de operadores, paneles ni listas.
+
+### 1.8
+- Documentación de Blender incluida (API + manual) con el buscador de Blender Lab MCP: herramienta `blender_docs`, sin Blender abierto ni internet.
+- `blender_look`: captura de cualquier área por tipo o de la ventana entera, y render limpio de la vista 3D.
+- Licencia GPL-3.0-or-later (`LICENSE`) y `NOTICE.md` con los componentes de terceros.
+
+### 1.7
+- Ideas del add-on MCP de Blender Lab: filtro de `sys.exit` y de operadores que rompen la sesión, salida duplicada a la consola de Blender y temporizador adaptativo. Corrige que un `sys.exit()` en un script podía parar el temporizador del puente.
+- Consultas nuevas: `blender_api` (API exacta de tu Blender), `blender_file_info` (resumen del .blend) y `blender_inspect_file` (consultar un .blend sin abrirlo, en segundo plano).
+
+### 1.6.1
+- «Instalar en Blender»: pregunta a tu Blender por sus directorios de scripts y deja elegir dónde instalar (addon en tu directorio de scripts, extensión o scripts de usuario); activa, quita copias antiguas e informa de la ruta y del Blender usado. Antes instalaba siempre como extensión en *User Default* sin decir dónde.
+- Pide cerrar Blender antes de instalar (al cerrarse guardaría sus preferencias y desactivaría el puente).
+- El puente encuentra su clave también con Blender en flatpak.
+
+### 1.6
+- Blender: extensión Nemotron Bridge (puente local con clave), fila Blender en el asistente (estado, abrir, instalar extensión, ejecutable), consultas de escena/armature/malla/operadores, scripts y operadores aprobados en el plan con Ctrl+Z en Blender, resultado devuelto al modelo, captura de la vista 3D con visión.
+
+### 1.5.1
+- Nemotron Omni pasa al repo de `ggml-org` (el de unsloth solo tiene cuantizaciones «UD-» y la fila salía «Sin archivos»).
+- «Elegir…» también en las filas del catálogo cuyo repo no tiene la cuantización prevista; la elección se recuerda (`catalog_quant`).
+
+### 1.5
+- Visión: descarga del proyector `mmproj` (al bajar el modelo o con «＋ Visión»), fila *Visión* en el servidor (`--mmproj`, proyector en CPU) y comprobación en `/props`.
+- Herramientas `describe_image`, `classify_images_by_content` y `propose_sort_images_by_content`: clasificar y ordenar imágenes por lo que muestran (p. ej. por animal), con etiquetas forzadas por esquema JSON, caché y avance.
+- Nemotron 3 Nano Omni 30B-A3B en el catálogo.
+
+### 1.4
+- Análisis de color de imágenes: `analyze_image` (una) y `classify_images` (carpeta) devuelven si son cálidas, frías, mixtas o neutras, con porcentajes y colores predominantes. Sin dependencias nuevas (`QImage`).
+- `propose_sort_images_by_color`: propone repartirlas en subcarpetas por temperatura de color.
+- `propose_move_files`: mover una lista concreta de archivos.
+
+### 1.3.2
+- «Añadir…» ya no pide un patrón: consulta el repo y deja elegir la cuantización de una lista (tamaño y si cabe en la GPU). Botón «Elegir…» en las filas sin archivos.
+- El patrón de las cuantizaciones añadidas a mano ya no confunde `Q4_K_M` con `UD-Q4_K_M`.
+
+### 1.3.1
+- «Args extra» se guarda con cada modelo y se carga al elegirlo. Los args que tuviera cada perfil pasan a su modelo la primera vez.
+
+### 1.3
+- Qwen en el catálogo: Qwen3 4B/8B (GGUF oficiales), Qwen3.5 4B/9B y Qwen3.6 35B-A3B.
+- Fuentes de descarga: Hugging Face y ModelScope, con desplegable por modelo; añadir repos por URL.
+- Procedencia visible (oficial / llama.cpp / comunidad) y aviso al añadir repos de terceros.
+- Aviso si el mismo archivo tiene SHA-256 distinto en dos fuentes.
+- «Desde URL…» (enlace directo, SHA-256 opcional o calculado) e «Importar archivo…».
+- Comprobación de la cabecera GGUF de todo lo descargado o importado.
+- Muestreo según el modelo y el modo, visible en la pestaña Servidor; los parámetros de «Args extra» mandan. `enable_thinking` explícito en cada petición.
+
+### 1.2
+- Lectura en voz alta también de las respuestas escritas: desplegable *No leer / Leer al hablar / Leer siempre* (sustituye a la casilla «Leer respuestas»; el ajuste antiguo se migra solo).
+- La lectura salta tablas (un aviso por tabla) y emojis; enviar un mensaje nuevo corta la lectura anterior.
+- Aviso si se pide leer y falta la voz.
+
+### 1.1
+- Seguridad de archivos: los enlaces simbólicos se tratan como enlaces; el plan se valida otra vez al aplicar; nada se mueve a una carpeta que va a la papelera; se comprueba la existencia de origen y destino al deshacer; los errores de `gio trash` se capturan.
+- Agente: ningún argumento mal formado corta la tarea; historial reparado si una llamada se queda sin respuesta.
+- Plan: los cambios desmarcados se conservan; al aplicar a medias se ofrece deshacer; aviso de cambio de codificación.
+- Descargas: SHA-256 (Hugging Face y GitHub) verificado en un hilo aparte; un `.part` de otra versión se descarta.
+- Motor: extracción segura con `tarfile`; se conserva la versión anterior («Usar anterior»); una versión que no arranca no sustituye a la buena; reinstalar la misma versión no pisa la que está en uso.
+- Servidor: aviso si los argumentos extra cambian `--host`.
+- Instalador: entorno virtual propio, lanzador `nemotron-manager`, corrección del falso «falta libxcb-cursor0» y comprobación final de importación.
+- Batería de pruebas `pytest`.
+
+### 1.0
+- Primera versión: servidor llama.cpp, descargas del motor y de los modelos, asistente de archivos con *tool calling* y voz con pulsar para hablar.

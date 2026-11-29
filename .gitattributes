@@ -1,0 +1,4 @@
+# Fuera del zip de instalación (git archive)
+/.gitignore     export-ignore
+/.gitattributes export-ignore
+/tools/         export-ignore

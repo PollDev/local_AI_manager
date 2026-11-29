@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nm_common import (APP_ID, describe_sampling, engine_lib_dirs, expand,  # noqa: E402
+from nm_common import (APP_ID, APP_VERSION, describe_sampling, engine_lib_dirs, expand,  # noqa: E402
                        find_mmproj, find_models, load_config, port_in_use, sampling_for,
                        save_config, server_binary, vision_args)
 from nm_assistant import AssistantTab  # noqa: E402
@@ -70,7 +70,7 @@ class Collapsible(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Nemotron Manager")
+        self.setWindowTitle(f"Nemotron Manager {APP_VERSION}")
         self.cfg = load_config()
         self.state = STOPPED
         self.active_port = None
@@ -803,11 +803,15 @@ def run_command_headless(text: str) -> int:
 
 
 def main() -> int:
+    if "--version" in sys.argv:
+        print(f"Nemotron Manager {APP_VERSION}")
+        return 0
     if command_arg(sys.argv) == "":
         print('Uso: nemotron-manager --do "abre la calculadora"')
         return 2
     app = QApplication(sys.argv)
     app.setApplicationName("Nemotron Manager")
+    app.setApplicationVersion(APP_VERSION)
     app.setDesktopFileName(APP_ID)
 
     # instancia única: si ya hay una abierta, la trae al frente y sale

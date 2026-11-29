@@ -9,12 +9,23 @@ import tarfile
 from pathlib import Path
 
 APP_ID = "nemotron-manager"
+
+
+def read_version() -> str:
+    """Versión de la app (archivo VERSION junto al código; «dev» si no está)."""
+    try:
+        return (Path(__file__).resolve().parent / "VERSION").read_text().strip() or "dev"
+    except OSError:
+        return "dev"
+
+
+APP_VERSION = read_version()
 CONFIG_PATH = Path.home() / ".config" / APP_ID / "config.json"
 DATA_DIR = Path.home() / ".local" / "share" / APP_ID
 ENGINE_DIR = DATA_DIR / "llama.cpp"      # binarios de llama.cpp descargados
 DL_DIR = DATA_DIR / "downloads"          # archivos temporales de descarga
 
-USER_AGENT = b"nemotron-manager/1.0"
+USER_AGENT = f"nemotron-manager/{APP_VERSION}".encode()
 
 CONTEXT_PATH = CONFIG_PATH.parent / "contexto.md"   # contexto personal para el asistente
 MAX_CONTEXT_CHARS = 6000
