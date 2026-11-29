@@ -475,6 +475,22 @@ El proyecto es un repositorio git (rama `main`), con una etiqueta `vX.Y.Z` por v
   - Sin `--tag`, genera el zip del último commit sin etiquetar (para probar); `--no-tests` se salta las pruebas.
 - El zip sale de `git archive`, así que solo lleva lo confirmado: nada de `__pycache__`, `.pytest_cache` ni archivos a medias. `.gitignore`, `.gitattributes` y `tools/` no van en el zip (`export-ignore`).
 - Volver a una versión anterior: `git checkout v1.10.1` (y `git checkout main` para volver); comparar dos: `git diff v1.10.1 v1.11 -- nm_assistant.py`.
+- Repositorio en GitHub: <https://github.com/PollDev/local_AI_manager>.
+
+### Trabajar con Zed
+
+El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalación):
+
+1. `git clone https://github.com/PollDev/local_AI_manager.git` y abrir la carpeta en Zed (`zed local_AI_manager`).
+2. **Tarea «Preparar entorno de desarrollo (.venv)»** (`task: spawn`, Alt+Shift+T): crea `.venv/` en el repo con `requirements-dev.txt` (PySide6, pytest, numpy, Ruff y los *stubs* de `bpy` para autocompletar `blender_bridge/`). Zed detecta `.venv` solo; si no, elígelo en el selector de entorno de la barra de estado.
+3. Lenguaje: los servidores que trae Zed, **basedpyright** (navegación, autocompletado y errores) y **Ruff** (avisos). Sus reglas están en `pyproject.toml`:
+   - basedpyright en modo `off` con solo los avisos que señalan fallos reales (variables sin definir, imports que no existen, posibles variables sin asignar…). Con `basic` salen unos 400 falsos positivos por los nombres cortos de PySide6 (`QMessageBox.Yes`) y las uniones de tipos de `bpy`.
+   - Ruff solo con errores reales (`F`, `E9`…), sin reglas de estilo.
+   - **Formatear al guardar está desactivado**: el código no sigue el estilo de `ruff format` y reformatear reescribiría 32 archivos. Para formatear un trozo a mano: `editor: format`.
+4. **Tareas** (`.zed/tasks.json`): preparar el entorno, pruebas (todas, archivo actual, parar en el primer fallo), Ruff, abrir la app desde el repo sin instalarla, instalar esta versión (`install.sh`) y publicar (zip de prueba, o versión con etiqueta + `git push --tags`). «task: rerun» (Alt+T) repite la última.
+5. **Depurar** (`.zed/debug.json`, F4): la app (`local_ai_manager.py`) o las pruebas del archivo actual, con debugpy.
+
+`tools/release.sh` usa también el `.venv` del repo para pasar las pruebas si existe.
 
 ## Hoja de ruta
 

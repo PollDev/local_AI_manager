@@ -42,9 +42,10 @@ if [ "$TAG" = 1 ] && git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null;
 fi
 
 if [ "$TESTS" = 1 ] && [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then
-    PY=python3
-    VENV_PY="$HOME/.local/share/local-ai-manager/venv/bin/python"
-    [ -x "$VENV_PY" ] && PY="$VENV_PY"
+    PY=python3                                   # el .venv del repo, si no el de la app
+    for cand in "$ROOT/.venv/bin/python" "$HOME/.local/share/local-ai-manager/venv/bin/python"; do
+        if [ -x "$cand" ] && "$cand" -c "import pytest" 2>/dev/null; then PY="$cand"; break; fi
+    done
     if ! "$PY" -c "import pytest" 2>/dev/null; then
         echo "✗ Falta pytest en $PY ($PY -m pip install pytest) o usa --no-tests." >&2; exit 1
     fi

@@ -2,3 +2,6 @@
 /.gitignore     export-ignore
 /.gitattributes export-ignore
 /tools/         export-ignore
+/.zed/          export-ignore
+/pyproject.toml export-ignore
+/requirements-dev.txt export-ignore

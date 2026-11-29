@@ -256,7 +256,7 @@ class SttWorker(QThread):
 
     def run(self):
         try:
-            from faster_whisper import WhisperModel
+            from faster_whisper import WhisperModel  # pyright: ignore[reportMissingImports]
             model = _STT_CACHE.get(self.model_dir)
             if model is None:
                 model = WhisperModel(self.model_dir, device="cpu", compute_type="int8",
@@ -310,7 +310,7 @@ class TtsThread(QThread):
             gen, text = item
             try:
                 if self._voice is None or self._loaded != self.voice_path:
-                    from piper import PiperVoice
+                    from piper import PiperVoice  # pyright: ignore[reportMissingImports]
                     self._voice = PiperVoice.load(self.voice_path)
                     self._loaded = self.voice_path
                 pcm = bytearray()

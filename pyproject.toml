@@ -1,0 +1,29 @@
+# Configuración de las herramientas de desarrollo (Zed las lee: Ruff y basedpyright).
+# La app no se instala con pip: install.sh sigue siendo la forma de instalarla.
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["blender_docs"]
+
+[tool.ruff.lint]
+# Errores reales e imports; sin reglas de estilo que obliguen a reformatear el código.
+select = ["E9", "F", "W6", "B006", "B008", "PLE"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["F811"]
+
+[tool.basedpyright]
+pythonVersion = "3.10"
+# El código usa los nombres cortos de PySide6 (QMessageBox.Yes) y tipos de bpy con uniones:
+# con «basic» salen ~400 avisos falsos. Se dejan los que señalan fallos de verdad.
+typeCheckingMode = "off"
+reportUndefinedVariable = "error"
+reportMissingImports = "error"
+reportPossiblyUnbound = "warning"
+reportRedeclaration = "warning"
+reportSelfClsParameterName = "error"
+venvPath = "."
+venv = ".venv"
+exclude = ["blender_docs", "**/__pycache__", ".venv", "dist"]
+reportMissingModuleSource = "none"

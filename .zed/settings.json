@@ -1,0 +1,18 @@
+// Ajustes de Zed para este proyecto (se suman a ~/.config/zed/settings.json).
+// Lenguaje: basedpyright (navegación, autocompletado, errores) y Ruff (avisos), los que
+// trae Zed. Sus reglas están en pyproject.toml.
+{
+  "languages": {
+    "Python": {
+      "tab_size": 4,
+      "preferred_line_length": 100,
+      "wrap_guides": [100],
+      // El código no sigue el estilo de `ruff format`: formatear al guardar reescribiría
+      // archivos enteros y ensuciaría los diffs. Formatear a mano: «editor: format».
+      "format_on_save": "off",
+      "formatter": { "language_server": { "name": "ruff" } }
+    },
+    "Shell Script": { "tab_size": 4, "format_on_save": "off" },
+    "Markdown": { "soft_wrap": "editor_width", "format_on_save": "off" }
+  }
+}

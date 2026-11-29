@@ -1,5 +1,4 @@
 """Sandbox de Blender con bubblewrap: la orden y, si bwrap funciona aquí, el aislamiento real."""
-import os
 import subprocess
 import sys
 

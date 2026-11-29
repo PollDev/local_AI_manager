@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QPlainTe
                                QTableWidgetItem, QTextBrowser, QVBoxLayout,
                                QWidget)
 
-from nm_common import (MAX_CONTEXT_CHARS, ensure_context_file, load_user_context,
+from nm_common import (ensure_context_file, load_user_context,
                        save_config)
 from nm_voice import (Recorder, audio_check, SentenceSplitter, Speaker, SttWorker, find_stt_models,
                       find_tts_voices, voice_deps_missing)

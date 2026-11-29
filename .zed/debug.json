@@ -1,0 +1,19 @@
+// Depurar con F4 («debugger: start»). Usa el Python del .venv del repo.
+[
+  {
+    "label": "App (local_ai_manager.py)",
+    "adapter": "Debugpy",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/local_ai_manager.py",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Pruebas del archivo actual",
+    "adapter": "Debugpy",
+    "request": "launch",
+    "module": "pytest",
+    "args": ["-q", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": { "QT_QPA_PLATFORM": "offscreen" }
+  }
+]

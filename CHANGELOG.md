@@ -2,6 +2,11 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### Sin publicar
+- Configuración de Zed en `.zed/` (ajustes, tareas y depuración), `pyproject.toml` con las reglas de Ruff y basedpyright, y `requirements-dev.txt` para el `.venv` de desarrollo. Nada de esto va en el zip.
+- `tools/release.sh` pasa las pruebas con el `.venv` del repo si existe.
+- Quitados dos imports sin usar (Ruff).
+
 ### 1.12
 - **Nuevo nombre: Local AI Manager** (antes Nemotron Manager), porque la app ya no se limita a Nemotron. Ventana y menú «Local AI Manager»; comando `local-ai-manager`; carpetas `~/.config/local-ai-manager/` y `~/.local/share/local-ai-manager/`; zip `local_AI_manager_X_Y.zip`; programa principal `local_ai_manager.py`.
 - Migración automática (instalador y, si no, la app al arrancar): mueve configuración y datos, reescribe las rutas de `config.json` y `undo.json`, rehace el entorno virtual y deja `nemotron-manager` como redirección para los atajos.

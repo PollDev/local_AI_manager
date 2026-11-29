@@ -1,0 +1,57 @@
+// Tareas del proyecto: «task: spawn» (Alt+Shift+T) o «task: rerun» (Alt+T).
+// Usan el .venv del repo (tarea «Preparar entorno de desarrollo»).
+[
+  {
+    "label": "Preparar entorno de desarrollo (.venv)",
+    "command": "python3 -m venv .venv && .venv/bin/pip install -U pip -r requirements-dev.txt",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Pruebas: todas",
+    "command": ".venv/bin/python -m pytest -q tests",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": { "QT_QPA_PLATFORM": "offscreen" }
+  },
+  {
+    "label": "Pruebas: archivo actual",
+    "command": ".venv/bin/python -m pytest -q \"$ZED_FILE\"",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": { "QT_QPA_PLATFORM": "offscreen" }
+  },
+  {
+    "label": "Pruebas: parar en el primer fallo, con detalle",
+    "command": ".venv/bin/python -m pytest -x -vv tests",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": { "QT_QPA_PLATFORM": "offscreen" }
+  },
+  {
+    "label": "Ruff: revisar el proyecto",
+    "command": ".venv/bin/ruff check .",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "App: abrir desde el repo (sin instalar)",
+    // Usa la misma configuración que la app instalada (~/.config/local-ai-manager).
+    // Cierra antes la instalada: solo puede haber una abierta.
+    "command": ".venv/bin/python local_ai_manager.py",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true
+  },
+  {
+    "label": "Instalar esta versión (install.sh)",
+    "command": "bash install.sh",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true
+  },
+  {
+    "label": "Publicar: zip de prueba (sin etiqueta)",
+    "command": "tools/release.sh",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Publicar: versión con etiqueta y subir a GitHub",
+    "command": "tools/release.sh --tag && git push && git push --tags",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true
+  }
+]
