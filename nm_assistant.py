@@ -229,6 +229,8 @@ El usuario revisará el plan y decidirá si aplicarlo.
 luminosidad) usa classify_images (varias) o analyze_image (una); para ordenarlas en carpetas \
 por color, propose_sort_images_by_color. Solo analizas colores: no puedes saber qué aparece \
 en la imagen (objetos, personas, texto).
+10.1. FECHAS de fotos y vídeos: la fecha de modificación (list_dir) suele ser la de descarga o copia. Para ordenar en carpetas por año o mes usa propose_sort_by_date, para renombrar por fecha propose_rename_by_date y para preguntas sobre fechas file_dates: leen la fecha real (EXIF o cabecera del vídeo). Si hay archivos sin fecha propia, dilo y usa use_mtime=true solo si el usuario lo pide o lo acepta.
+10.2. DUPLICADOS: find_duplicates compara el contenido, no el nombre. Para quitarlos usa propose_trash_duplicates, que deja siempre una copia de cada grupo. Di cuántos son, cuánto espacio se libera y qué copia se queda; si el usuario prefiere conservar las de una carpeta, keep_folder.
 11. Si el usuario solo pregunta algo, responde sin proponer cambios.
 {rule12}{VISION_RULE if vision else NO_VISION_RULE}{_blender_rule(auto) if blender else ""}
 
@@ -284,6 +286,25 @@ def summarize(name: str, args: dict, res: dict) -> str:
         return f"propone crear {short(res.get('create', ''))}" if res.get("planned") else res.get("note", "")
     if name == "propose_trash":
         return f"propone papelera {short(res['trash'])}"
+    if name == "file_dates":
+        years = ", ".join(f"{k}: {v}" for k, v in list(res["by_year"].items())[-4:])
+        nodate = f", {res['without_date']} sin fecha" if res["without_date"] else ""
+        return f"fechas en {target} → {res['with_date']} con fecha{nodate}" + (
+            f" ({years})" if years else "")
+    if name == "propose_rename_by_date":
+        nodate = f", {res['without_date']} sin fecha" if res["without_date"] else ""
+        return f"propone renombrar por fecha en {target} → {res['planned']}{nodate}"
+    if name == "propose_sort_by_date":
+        moves = ", ".join(f"{v} a {k}" for k, v in list(res["planned_moves"].items())[:4])
+        more = "…" if len(res["planned_moves"]) > 4 else ""
+        nodate = f"; {res['without_date']} sin fecha" if res["without_date"] else ""
+        return f"propone ordenar por fecha {target} → {moves or 'nada'}{more}{nodate}"
+    if name == "find_duplicates":
+        return (f"buscar duplicados en {target} → {res['duplicate_files']} copias en "
+                f"{res['groups']} grupos ({res['space_wasted']})")
+    if name == "propose_trash_duplicates":
+        return (f"propone papelera para {res['planned_trash']} duplicados de {target} "
+                f"(libera {res['space_freed']})")
     if name == "analyze_image":
         return f"analizar colores de {target} → {res['temperature']}"
     if name == "classify_images":
@@ -1544,6 +1565,8 @@ class AssistantTab(QWidget):
                 op = OP_LABEL[e["op"]]
             src = short(e["src"]) if e["src"] else ""
             dst = short(e["dst"]) if e["dst"] else ("→ papelera" if e["op"] == "trash" else "")
+            if e["op"] == "trash" and e.get("dup_of"):
+                dst = f"→ papelera (duplicado; se queda {short(e['dup_of'])})"
             if e["op"] == "blender":
                 src = e["label"]
                 if e["kind"] == "script":

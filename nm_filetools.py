@@ -23,7 +23,9 @@ from urllib.parse import quote
 from collections import Counter
 
 import nm_blender
+import nm_duplicates
 import nm_images
+import nm_metadata
 import nm_policy
 import nm_sandbox
 import nm_vision
@@ -41,6 +43,7 @@ AUTO_TIMEOUT = 60              # segundos por script autónomo
 APPROVED_TIMEOUT = 300         # segundos por script aprobado
 MAX_VISION_BATCH = 300          # imágenes por llamada a las herramientas de visión
 MAX_DOUBTFUL = 30
+MAX_DUP_GROUPS = 30             # grupos de duplicados que se enseñan al modelo
 
 
 class ToolError(Exception):
@@ -406,6 +409,214 @@ class FileTools:
             except ToolError as e:
                 errors.append(f"{Path(item).name}: {e}")
         return {"planned": ok, "errors": errors[:10]}
+
+    # ------------------------------------------------- fechas y duplicados
+    def _walk_files(self, folder: str, pattern: str = "*", recursive: bool = False):
+        """Archivos normales (sin enlaces, ocultos ni .part) de una carpeta."""
+        d = self.resolve(folder)
+        if not d.is_dir():
+            raise ToolError(f"No es una carpeta: {short(d)}")
+        pat = (pattern or "*").lower()
+        out = []
+        for root, dirs, files in os.walk(d):
+            dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+            for name in sorted(files):
+                p = Path(root, name)
+                if (name.startswith(".") or name.endswith(".part") or p.is_symlink()
+                        or not fnmatch.fnmatch(name.lower(), pat)):
+                    continue
+                out.append(p)
+                if len(out) >= MAX_SCAN:
+                    return d, out
+            if not recursive:
+                break
+        return d, out
+
+    @staticmethod
+    def _date_format(fmt: str) -> str:
+        if not isinstance(fmt, str) or not fmt.strip():
+            raise ToolError("format no puede estar vacío.")
+        bad = re.findall(r"%(.)", re.sub(r"%[YmdHMSjyBbAap%]", "", fmt))
+        if bad or "/" in fmt or "\0" in fmt:
+            raise ToolError("format admite solo %Y %m %d %H %M %S %y %j %B %b %A %a %p, sin '/'.")
+        return fmt
+
+    def _dated(self, files, use_mtime: bool):
+        dated, undated = [], []
+        for p in files:
+            dt, src = nm_metadata.file_date(p, bool(use_mtime))
+            (dated if dt else undated).append((p, dt, src))
+        return dated, undated
+
+    def file_dates(self, folder: str, pattern: str = "*", recursive: bool = False,
+                   use_mtime: bool = False):
+        d, files = self._walk_files(folder, pattern, recursive)
+        dated, undated = self._dated(files, use_mtime)
+        by_src = Counter(src for _p, _dt, src in dated)
+        by_year = Counter(dt.year for _p, dt, _s in dated)
+        entries = [f"{p.relative_to(d)}  {dt:%Y-%m-%d %H:%M} ({src})"
+                   for p, dt, src in dated[:MAX_LIST]]
+        res = {"folder": str(d), "total_files": len(files), "with_date": len(dated),
+               "by_source": dict(by_src), "by_year": dict(sorted(by_year.items())),
+               "without_date": len(undated),
+               "without_date_examples": [str(p.relative_to(d)) for p, _, _ in undated[:20]],
+               "showing": len(entries), "entries": entries}
+        if dated:
+            first = min(dt for _p, dt, _s in dated)
+            last = max(dt for _p, dt, _s in dated)
+            res["range"] = f"{first:%Y-%m-%d} – {last:%Y-%m-%d}"
+        if undated and not use_mtime:
+            res["note"] = ("Los archivos sin fecha no llevan la de la foto o el vídeo dentro. "
+                           "use_mtime=true usaría su fecha de modificación (a menudo la de "
+                           "descarga o copia).")
+        return res
+
+    def propose_rename_by_date(self, folder: str, pattern: str = "*",
+                               format: str = "%Y-%m-%d_%H-%M-%S", keep_name: bool = False,
+                               use_mtime: bool = False, recursive: bool = False):
+        fmt = self._date_format(format)
+        d, files = self._walk_files(folder, pattern, recursive)
+        dated, undated = self._dated(files, use_mtime)
+        taken = self._planned_targets()
+        ok, errors, already = [], [], 0
+        for p, dt, _src in dated:
+            stem = dt.strftime(fmt)
+            if keep_name:
+                if p.stem.startswith(stem):
+                    already += 1
+                    continue
+                stem = f"{stem}_{p.stem}"
+            base = stem + p.suffix
+            if re.fullmatch(re.escape(stem) + r"(_\d+)?" + re.escape(p.suffix), p.name):
+                already += 1                         # ya se llama así (o _2, _3…)
+                continue
+            def free(name, p=p):
+                q = p.parent / name
+                return q == p or (q not in taken and not os.path.lexists(q))
+            new, n = base, 2
+            while not free(new):                     # misma fecha: _2, _3…
+                new = f"{stem}_{n}{p.suffix}"
+                n += 1
+            if p.parent / new == p:
+                already += 1
+                continue
+            try:
+                r = self.propose_rename(str(p), new)
+                taken.add(Path(r["to"]))
+                ok.append(r)
+            except ToolError as e:
+                errors.append(f"{p.name}: {e}")
+        res = {"folder": str(d), "planned": len(ok),
+               "examples": [f"{Path(r['from']).name} -> {Path(r['to']).name}" for r in ok[:5]],
+               "already_named": already, "without_date": len(undated),
+               "without_date_examples": [p.name for p, _, _ in undated[:10]],
+               "errors": errors[:10]}
+        if undated and not use_mtime:
+            res["note"] = ("Los archivos sin fecha propia no se renombran. use_mtime=true usaría "
+                           "su fecha de modificación.")
+        return res
+
+    def propose_sort_by_date(self, folder: str, pattern: str = "*", by: str = "year",
+                             use_mtime: bool = False, recursive: bool = False):
+        layouts = {"year": "%Y", "month": "%Y-%m", "year/month": "%Y/%m"}
+        if by not in layouts:
+            raise ToolError("by debe ser 'year', 'month' o 'year/month'.")
+        d, files = self._walk_files(folder, pattern, recursive)
+        dated, undated = self._dated(files, use_mtime)
+        planned, errors, already = Counter(), [], 0
+        for p, dt, _src in dated:
+            dest = d / dt.strftime(layouts[by])
+            if p.parent == dest:
+                already += 1
+                continue
+            if os.path.lexists(dest) and not real_dir(dest):
+                errors.append(f"{dest.name}: ya existe y no es una carpeta")
+                continue
+            try:
+                for part in reversed([dest, *dest.parents]):
+                    if part == d or d not in part.parents:
+                        continue
+                    if not part.exists():
+                        self.propose_mkdir(str(part))
+                self.propose_move(str(p), str(dest))
+                planned[str(dest.relative_to(d))] += 1
+            except ToolError as e:
+                errors.append(f"{p.name}: {e}")
+        res = {"folder": str(d), "planned_moves": dict(sorted(planned.items())),
+               "already_in_place": already, "without_date": len(undated),
+               "without_date_examples": [p.name for p, _, _ in undated[:10]],
+               "errors": errors[:10]}
+        if undated and not use_mtime:
+            res["note"] = ("Los archivos sin fecha propia se quedan donde están. use_mtime=true "
+                           "usaría su fecha de modificación.")
+        return res
+
+    def _duplicates(self, folder, pattern, recursive, min_size):
+        d, files = self._walk_files(folder, pattern, recursive)
+        min_size = max(1, _int(min_size, "min_size"))
+        try:
+            groups, stats = nm_duplicates.find(files, min_size, self.progress, self.cancelled)
+        except nm_duplicates.Cancelled:
+            raise ToolError("Búsqueda de duplicados detenida por el usuario.") from None
+        return d, files, [[p for p in g if within(p, self.roots)] for g in groups], stats
+
+    def find_duplicates(self, folder: str, pattern: str = "*", recursive: bool = True,
+                        min_size: int = 1):
+        d, files, groups, stats = self._duplicates(folder, pattern, recursive, min_size)
+        groups = [g for g in groups if len(g) > 1]
+        wasted = sum(g[0].stat().st_size * (len(g) - 1) for g in groups)
+        shown = []
+        for g in groups[:MAX_DUP_GROUPS]:
+            shown.append({"size": human_size(g[0].stat().st_size), "copies": len(g),
+                          "files": [str(p.relative_to(d)) for p in g[:10]],
+                          "keep_auto": str(nm_duplicates.pick_keep(g).relative_to(d))})
+        res = {"folder": str(d), "files_scanned": stats["scanned"], "groups": len(groups),
+               "duplicate_files": sum(len(g) - 1 for g in groups),
+               "space_wasted": human_size(wasted), "showing_groups": len(shown),
+               "duplicates": shown, "errors": stats["errors"][:10]}
+        if len(groups) > len(shown):
+            res["note"] = (f"Hay {len(groups)} grupos; se muestran los {len(shown)} que más "
+                           "espacio ocupan. Los totales son exactos.")
+        return res
+
+    def propose_trash_duplicates(self, folder: str, pattern: str = "*", recursive: bool = True,
+                                 min_size: int = 1, keep: str = "auto",
+                                 keep_folder: str | None = None):
+        if keep not in nm_duplicates.KEEP_MODES:
+            raise ToolError(f"keep debe ser uno de: {', '.join(nm_duplicates.KEEP_MODES)}.")
+        kf = self.resolve(keep_folder) if keep_folder else None
+        d, files, groups, stats = self._duplicates(folder, pattern, recursive, min_size)
+        busy = self._planned_sources() | self._planned_targets()
+        planned, freed, skipped, examples = 0, 0, 0, []
+        errors = list(stats["errors"])
+        for g in groups:
+            free = [p for p in g if p not in busy]
+            if len(free) < 2:
+                skipped += 1 if len(g) > 1 else 0
+                continue
+            k = nm_duplicates.pick_keep(free, keep, kf)
+            sig_keep = nm_duplicates.signature(k)
+            for p in free:
+                if p == k:
+                    continue
+                try:
+                    r = self.propose_trash(str(p))
+                except ToolError as e:
+                    errors.append(f"{p.name}: {e}")
+                    continue
+                e = next(x for x in self.plan if x["id"] == r["id"])
+                e["dup_of"] = str(k)
+                e["dup_sig"] = {str(p): nm_duplicates.signature(p), str(k): sig_keep}
+                planned += 1
+                freed += sig_keep[0]
+                if len(examples) < 5:
+                    examples.append(f"{p.relative_to(d)} (se queda {k.relative_to(d)})")
+        res = {"folder": str(d), "planned_trash": planned, "space_freed": human_size(freed),
+               "examples": examples, "errors": errors[:10]}
+        if skipped:
+            res["note"] = (f"{skipped} grupos no se tocan porque sus archivos ya tienen cambios "
+                           "en el plan.")
+        return res
 
     # ----------------------------------------------------------- imágenes
     def _image_path(self, path: str) -> Path:
@@ -991,6 +1202,9 @@ TOOL_FUNCS = {
     "propose_replace_lines": "propose_replace_lines",
     "propose_create_file": "propose_create_file",
     "propose_move_files": "propose_move_files",
+    "file_dates": "file_dates", "propose_rename_by_date": "propose_rename_by_date",
+    "propose_sort_by_date": "propose_sort_by_date", "find_duplicates": "find_duplicates",
+    "propose_trash_duplicates": "propose_trash_duplicates",
     "analyze_image": "analyze_image", "classify_images": "classify_images",
     "propose_sort_images_by_color": "propose_sort_images_by_color",
     "describe_image": "describe_image",
@@ -1067,6 +1281,47 @@ TOOLS_SCHEMA = [
         "or names relative to folder if folder is given.",
         {"paths": {"type": "array", "items": S}, "dest_folder": S, "folder": S},
         ["paths", "dest_folder"]),
+    _fn("file_dates",
+        "Real date of photos and videos in a folder, read from inside the file (EXIF of "
+        "jpg/heic/png/webp/raw, or the video header of mp4/mov). Returns totals by year and "
+        "source, the date range and the files that have no date of their own. The modification "
+        "date (list_dir) is often just when the file was downloaded or copied.",
+        {"folder": S, "pattern": {"type": "string", "description": "glob, default *"},
+         "recursive": {"type": "boolean"},
+         "use_mtime": {"type": "boolean", "description": "use the modification date for files "
+                       "without their own date"}}, ["folder"]),
+    _fn("propose_rename_by_date",
+        "Propose renaming photos/videos by their real date (EXIF or video header), e.g. "
+        "2024-05-03_14-22-10.jpg. Same date -> _2, _3. keep_name=true keeps the old name after "
+        "the date. Files without their own date are skipped unless use_mtime=true.",
+        {"folder": S, "pattern": S,
+         "format": {"type": "string", "description": "strftime, default %Y-%m-%d_%H-%M-%S"},
+         "keep_name": {"type": "boolean"}, "use_mtime": {"type": "boolean"},
+         "recursive": {"type": "boolean"}}, ["folder"]),
+    _fn("propose_sort_by_date",
+        "Propose moving photos/videos into subfolders of folder by their real date (EXIF or "
+        "video header): by='year' (2024), 'month' (2024-05) or 'year/month' (2024/05). Creates "
+        "the folders. Files without their own date stay in place unless use_mtime=true.",
+        {"folder": S, "pattern": S,
+         "by": {"type": "string", "enum": ["year", "month", "year/month"]},
+         "use_mtime": {"type": "boolean"}, "recursive": {"type": "boolean"}}, ["folder"]),
+    _fn("find_duplicates",
+        "Find duplicate files by CONTENT (SHA-256), whatever their names. Recursive by default. "
+        "Returns exact totals (groups, duplicate_files, space_wasted) and the biggest groups "
+        "with the copy that would be kept.",
+        {"folder": S, "pattern": {"type": "string", "description": "glob, default *"},
+         "recursive": {"type": "boolean"},
+         "min_size": {"type": "integer", "description": "bytes, default 1 (skip empty files)"}},
+        ["folder"]),
+    _fn("propose_trash_duplicates",
+        "Propose sending duplicate copies to the trash, keeping ONE file of each group. "
+        "keep: 'auto' (the one whose name does not look like a copy, like '(1)' or 'copia', "
+        "then the shortest name, then the oldest), 'oldest', 'newest' or 'first'. keep_folder: "
+        "prefer the copy inside that folder. Not executed until the user approves.",
+        {"folder": S, "pattern": S, "recursive": {"type": "boolean"},
+         "min_size": {"type": "integer"},
+         "keep": {"type": "string", "enum": ["auto", "oldest", "newest", "first"]},
+         "keep_folder": S}, ["folder"]),
     _fn("analyze_image",
         "Analyze the COLORS of one image (png, jpg, webp...): temperature (cálida/fría/mixta/"
         "neutra), warm/cool/neutral %, dominant color names, average color, brightness. "
@@ -1232,7 +1487,28 @@ def precheck_plan(entries: list[dict], roots) -> dict:
                 bad[e["id"]] = f"el destino está dentro de {short(t)}, que va a la papelera"
         if e["op"] in ("move", "trash") and Path(e["src"]) in roots:
             bad[e["id"]] = "no se puede modificar una carpeta raíz permitida"
+        if e["op"] == "trash" and e.get("dup_of") and e["id"] not in bad:
+            why = _check_duplicate(e, trashed)
+            if why:
+                bad[e["id"]] = why
     return bad
+
+
+def _check_duplicate(e: dict, trashed: list[Path]) -> str:
+    """Un duplicado solo va a la papelera si la copia que se queda sigue ahí, no va también
+    a la papelera y ninguno de los dos ha cambiado desde que se compararon."""
+    keep = Path(e["dup_of"])
+    if not os.path.lexists(keep):
+        return f"ya no existe la copia que se conserva ({short(keep)})"
+    if keep in trashed or any(t in keep.parents for t in trashed):
+        return f"la copia que se conserva ({short(keep)}) también va a la papelera"
+    for path, sig in (e.get("dup_sig") or {}).items():
+        try:
+            if nm_duplicates.signature(Path(path)) != sig:
+                return f"{short(path)} ha cambiado desde que se comparó"
+        except OSError:
+            return f"ya no existe {short(path)}"
+    return ""
 
 
 def apply_plan(entries: list[dict], roots=None, blender=None, report: list | None = None):

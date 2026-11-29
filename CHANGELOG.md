@@ -2,7 +2,17 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### 1.13
+### 1.14
+- **Fecha real de fotos y vídeos** (`nm_metadata.py`, sin dependencias): EXIF de JPEG, TIFF y RAW basados en TIFF (DNG, CR2, NEF, ARW…), PNG, WebP y HEIC/AVIF, y la cabecera `mvhd` de MP4/MOV/3GP.
+  - `file_dates`: fechas de una carpeta con totales por año y por origen, rango y archivos sin fecha propia.
+  - `propose_rename_by_date`: renombra por fecha (`2024-05-03_14-22-10.jpg`, formato configurable, `keep_name` para conservar el nombre). Misma fecha → `_2`, `_3`; lo que ya tiene su nombre no se toca.
+  - `propose_sort_by_date`: reparte en carpetas por año, mes o año/mes y crea las que falten.
+  - La fecha de modificación (a menudo la de descarga o copia) solo se usa con `use_mtime`; los archivos sin fecha propia se quedan como están y el asistente lo dice.
+- **Duplicados por contenido** (`nm_duplicates.py`): tamaño, hash del principio y del final, y SHA-256 completo. Los enlaces duros no cuentan como copias.
+  - `find_duplicates`: grupos, copias, espacio repetido y qué copia se quedaría.
+  - `propose_trash_duplicates`: manda a la papelera todas las copias menos una por grupo. Se queda la que no parece una copia por el nombre («(1)», «copia», «copy»), o la más antigua, la más nueva, la primera, o la de una carpeta (`keep_folder`). En el plan se ve qué copia se queda.
+  - Justo antes de aplicar se comprueba que la copia que se queda sigue ahí, no va también a la papelera y que nada ha cambiado desde la comparación; si no, ese duplicado no se toca.
+  - Avance en el chat y Detener.
 - **Desinstalador**: `local-ai-manager --uninstall` (o `bash install.sh --uninstall` desde el zip). Quita la app, el entorno virtual, el lanzador (y la redirección `nemotron-manager`) y la entrada del menú, y pregunta por lo demás:
   - el **puente de Blender**: lo desactiva en tus preferencias (con Blender cerrado) y borra sus copias en tus directorios de scripts, extensiones y scripts de usuario, también las de flatpak y las antiguas `nemotron_bridge`;
   - los **atajos de Cinnamon** que lanzan la app (`--talk`, `--do`);
