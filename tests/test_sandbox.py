@@ -9,7 +9,7 @@ import nm_sandbox
 
 @pytest.fixture
 def fake_home(tmp_path, monkeypatch):
-    home = tmp_path / "home" / "poll"
+    home = tmp_path / "home" / "usuario"
     (home / ".config" / "blender").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(nm_sandbox.Path, "home", classmethod(lambda cls: home))
@@ -33,7 +33,7 @@ def test_orden_de_bwrap(fake_home, tmp_path, monkeypatch):
     link.symlink_to(blender_dir)
     work = tmp_path / "trabajo"
     work.mkdir()
-    scripts = tmp_path / "MEGA" / "scripts"
+    scripts = tmp_path / "Nube" / "scripts"
     scripts.mkdir(parents=True)
     cmd = nm_sandbox.build_cmd([str(link / "blender")], rw_dirs=[str(work)],
                                ro_dirs=[str(scripts)], blend=str(work / "rig.blend"))

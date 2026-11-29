@@ -56,7 +56,7 @@ class ToolError(Exception):
 
 
 def short(p) -> str:
-    """Ruta legible: /home/poll/x -> ~/x"""
+    """Ruta legible: /home/usuario/x -> ~/x"""
     s = str(p)
     home = str(Path.home())
     return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s

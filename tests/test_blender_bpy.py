@@ -144,7 +144,7 @@ def test_instalar_como_addon_en_directorio_de_scripts(tmp_path, monkeypatch):
     import io
     p = bpy.context.preferences
     sd = p.filepaths.script_directories.new()
-    sd.name, sd.directory = "PREFS", str(tmp_path / "MEGA")
+    sd.name, sd.directory = "PREFS", str(tmp_path / "Nube")
     monkeypatch.setattr(bpy.ops.wm, "save_userpref", lambda: {"FINISHED"})
     try:
         def run_script(code, *args):
@@ -156,7 +156,7 @@ def test_instalar_como_addon_en_directorio_de_scripts(tmp_path, monkeypatch):
             return json.loads(line[7:])
 
         info = run_script(nm_blender._INFO_SCRIPT)
-        assert info["script_dirs"] == [{"name": "PREFS", "path": str(tmp_path / "MEGA")}]
+        assert info["script_dirs"] == [{"name": "PREFS", "path": str(tmp_path / "Nube")}]
         assert info["user_default"].endswith("extensions/user_default")
         target = nm_blender.install_targets(info)[0]
         nm_blender.copy_addon(Path(target["dir"]))

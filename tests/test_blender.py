@@ -213,7 +213,7 @@ esac
 for a in "$@"; do
   case "$a" in *_blender_task.py)
     if grep -q addon_enable "$a"; then echo 'NMJSON:{res}'; else
-    echo 'NMJSON:{json.dumps(INFO)}' | sed "s#{{sd}}#{tmp_path}/MEGA/scripts#; s#{{us}}#{tmp_path}/cfg/scripts#; s#{{ud}}#{tmp_path}/cfg/ext/user_default#"; fi ;;
+    echo 'NMJSON:{json.dumps(INFO)}' | sed "s#{{sd}}#{tmp_path}/Nube/scripts#; s#{{us}}#{tmp_path}/cfg/scripts#; s#{{ud}}#{tmp_path}/cfg/ext/user_default#"; fi ;;
   esac
 done
 """)
@@ -229,13 +229,13 @@ def test_instalar_en_directorio_de_scripts(bridge_cfg, tmp_path, monkeypatch):
     targets = nm_blender.install_targets(info)
     assert [t["kind"] for t in targets] == ["addon", "extension", "addon"]
     assert targets[0] == {"kind": "addon", "name": "PREFS",
-                          "dir": str(tmp_path / "MEGA/scripts/addons/local_ai_bridge")}
+                          "dir": str(tmp_path / "Nube/scripts/addons/local_ai_bridge")}
     # una copia antigua como extensión: se quita al instalar en los scripts
     old = tmp_path / "cfg/ext/user_default/local_ai_bridge"
     old.mkdir(parents=True)
     (old / "__init__.py").write_text("# viejo")
     summary = nm_blender.install_bridge(cmd, info, targets[0])
-    init = tmp_path / "MEGA/scripts/addons/local_ai_bridge/__init__.py"
+    init = tmp_path / "Nube/scripts/addons/local_ai_bridge/__init__.py"
     src = init.read_text()
     assert src.startswith("bl_info = {\n") and "def register():" in src
     import ast
@@ -252,7 +252,7 @@ def test_instalar_como_extension(bridge_cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(nm_blender, "DATA_DIR", tmp_path / "data")
     cmd, log = _fake_blender(tmp_path)
     info = nm_blender.blender_info(cmd)
-    legacy = tmp_path / "MEGA/scripts/addons/local_ai_bridge"
+    legacy = tmp_path / "Nube/scripts/addons/local_ai_bridge"
     nm_blender.copy_addon(legacy)
     nm_blender.install_bridge(cmd, info, nm_blender.install_targets(info)[1])
     calls = log.read_text().splitlines()

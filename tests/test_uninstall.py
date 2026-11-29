@@ -16,7 +16,7 @@ custom-list=['custom0', 'custom1', '__dummy__']
 
 [custom-keybindings/custom0]
 binding=['<Super>v']
-command='/home/poll/.local/bin/local-ai-manager --talk'
+command='/home/usuario/.local/bin/local-ai-manager --talk'
 name='Hablar con la IA'
 
 [custom-keybindings/custom1]
@@ -26,7 +26,7 @@ name='Terminal'
 
 [custom-keybindings/custom2]
 binding=['<Super>m']
-command='/home/poll/.local/bin/nemotron-manager --do "pon YouTube Music"'
+command='/home/usuario/.local/bin/nemotron-manager --do "pon YouTube Music"'
 name='Música'
 """
 
@@ -78,7 +78,7 @@ def home(tmp_path, monkeypatch):
 
 def _info(home):
     return {"version": "5.2.5", "binary": "/opt/blender/blender",
-            "script_dirs": [{"name": "MEGA", "path": str(home / "MEGA/scripts")}],
+            "script_dirs": [{"name": "Nube", "path": str(home / "Nube/scripts")}],
             "user_scripts": str(home / ".config/blender/5.2/scripts"),
             "user_default": str(home / ".config/blender/5.2/extensions/user_default"),
             "enabled": ["local_ai_bridge"]}
@@ -91,15 +91,15 @@ def _copy(d: Path):
 
 
 def test_encuentra_todas_las_copias_del_puente(home):
-    mega = _copy(home / "MEGA/scripts/addons/local_ai_bridge")
-    old = _copy(home / "MEGA/scripts/addons/nemotron_bridge")
+    nube = _copy(home / "Nube/scripts/addons/local_ai_bridge")
+    old = _copy(home / "Nube/scripts/addons/nemotron_bridge")
     ext = _copy(home / ".config/blender/5.2/extensions/user_default/local_ai_bridge")
     flat = _copy(home / ".var/app/org.blender.Blender/config/blender/4.2/scripts/addons/"
                         "local_ai_bridge")
-    (home / "MEGA/scripts/addons/otro_addon").mkdir()
-    (home / "MEGA/scripts/addons/local_ai_bridge_vacio").mkdir()
-    assert set(nm_uninstall.bridge_copies(_info(home))) == {mega, old, ext, flat}
-    # sin Blender no se conoce el directorio de MEGA, pero sí los de siempre
+    (home / "Nube/scripts/addons/otro_addon").mkdir()
+    (home / "Nube/scripts/addons/local_ai_bridge_vacio").mkdir()
+    assert set(nm_uninstall.bridge_copies(_info(home))) == {nube, old, ext, flat}
+    # sin Blender no se conoce el directorio de Nube, pero sí los de siempre
     assert set(nm_uninstall.bridge_copies(None)) == {ext, flat}
 
 
@@ -113,20 +113,20 @@ for a in "$@"; do case "$a" in *_blender_task.py)
 esac; done
 """)
     fake.chmod(0o755)
-    mega = _copy(home / "MEGA/scripts/addons/local_ai_bridge")
+    nube = _copy(home / "Nube/scripts/addons/local_ai_bridge")
     state = {"cmd": [str(fake)], "info": _info(home), "enabled": ["local_ai_bridge"],
              "copies": nm_uninstall.bridge_copies(_info(home))}
     lines = nm_uninstall.remove_bridge(state)
     assert log.read_text() == "disable\n"
-    assert not mega.exists()
+    assert not nube.exists()
     assert lines == ["✓ Desactivado en las preferencias de Blender: local_ai_bridge",
-                     f"✓ Quitado {mega}"]
+                     f"✓ Quitado {nube}"]
     # Blender que falla: se dice, y los archivos se quitan igual
     fake.write_text("#!/bin/sh\necho 'Error: roto'\nexit 1\n")
-    mega = _copy(home / "MEGA/scripts/addons/local_ai_bridge")
-    state["copies"] = [mega]
+    nube = _copy(home / "Nube/scripts/addons/local_ai_bridge")
+    state["copies"] = [nube]
     lines = nm_uninstall.remove_bridge(state)
-    assert lines[0].startswith("⚠ No se pudo desactivar en Blender") and not mega.exists()
+    assert lines[0].startswith("⚠ No se pudo desactivar en Blender") and not nube.exists()
 
 
 def test_cli_lista_sin_blender(home, monkeypatch, capsys):
@@ -157,7 +157,7 @@ def installed(tmp_path):
     cfg = h / ".config/local-ai-manager"
     cfg.mkdir(parents=True)
     (cfg / "config.json").write_text(json.dumps({"models_dir": "~/modelos"}))
-    (cfg / "contexto.md").write_text("Soy Poll")
+    (cfg / "contexto.md").write_text("Soy Ana")
     (h / "modelos/voz").mkdir(parents=True)
     (h / "modelos/qwen.gguf").write_text("GGUF")
     (h / ".local/bin").mkdir(parents=True)
@@ -203,7 +203,7 @@ def test_por_defecto_conserva_tus_datos(installed, tmp_path):
         assert not (base / gone).exists(), gone
     assert (base / "undo.json").exists() and (base / "backups").is_dir()
     assert (base / "blender_checkpoints/rig.blend").exists()
-    assert (installed / ".config/local-ai-manager/contexto.md").read_text() == "Soy Poll"
+    assert (installed / ".config/local-ai-manager/contexto.md").read_text() == "Soy Ana"
     assert (installed / "modelos/qwen.gguf").exists()
     assert not (installed / ".local/bin/local-ai-manager").exists()
     assert not (installed / ".config/blender/5.2/scripts/addons/local_ai_bridge").exists()

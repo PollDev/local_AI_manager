@@ -81,11 +81,11 @@ def test_sin_instalacion_antigua(tmp_path, monkeypatch):
 
 
 def test_puente_antiguo_se_retira(tmp_path):
-    scripts = tmp_path / "MEGA" / "scripts"
+    scripts = tmp_path / "Nube" / "scripts"
     old = scripts / "addons" / "nemotron_bridge"
     old.mkdir(parents=True)
     (old / "__init__.py").write_text("# viejo")
-    info = {"script_dirs": [{"name": "MEGA", "path": str(scripts)}],
+    info = {"script_dirs": [{"name": "Nube", "path": str(scripts)}],
             "user_scripts": str(tmp_path / "cfg" / "scripts"), "user_default": ""}
     targets = nm_blender.install_targets(info)
     assert all(Path(t["dir"]).name == "local_ai_bridge" for t in targets)

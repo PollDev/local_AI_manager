@@ -13,7 +13,7 @@ pypdf = pytest.importorskip("pypdf")
 
 
 # ------------------------------------------------------------------ PDF de prueba
-def make_pdf(path: Path, pages: list[str], title="Informe anual", author="Poll",
+def make_pdf(path: Path, pages: list[str], title="Informe anual", author="Ana",
              created="D:20240503142210+02'00'"):
     """PDF mínimo con Helvetica, una línea de texto por página y su diccionario Info."""
     objs = []
@@ -62,7 +62,7 @@ def test_lee_el_texto_de_un_pdf(sandbox):
     assert r["total_pages"] == 3 and (r["start_page"], r["end_page"]) == (1, 3)
     assert "--- Página 1 ---" in r["content"] and "Ventas del primer trimestre" in r["content"]
     assert "Suben un 12 %" in r["content"] and "Conclusiones" in r["content"]
-    assert r["metadata"] == {"title": "Informe anual", "author": "Poll",
+    assert r["metadata"] == {"title": "Informe anual", "author": "Ana",
                              "created": "2024-05-03 14:22"}
     assert "datos" in r["data_note"] and "note" not in r
     r = ft.call("read_file", {"path": str(p), "start_page": 2, "end_page": 2})

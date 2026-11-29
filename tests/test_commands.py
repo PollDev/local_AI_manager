@@ -22,7 +22,7 @@ Exec=xed %U
 Type=Application
 """,
     "brave-origin.desktop": """[Desktop Entry]
-Name=Brave Origin
+Name=Navegador Web
 GenericName[es]=Navegador web
 Exec=/usr/bin/brave-origin %U
 StartupWMClass=brave-origin
@@ -146,7 +146,7 @@ def test_exec_campos_y_flatpak(engine):
     ("abre el explorador de archivos", "Archivos"),
     ("abre calculator", "Calculadora"),
     ("abre una terminal", "Terminal"),
-    ("abre el navegador", "Brave Origin"),
+    ("abre el navegador", "Navegador Web"),
     ("abre spotify", "Spotify"),
     ("abre la calculadra", "Calculadora"),                # error de dictado
 ])
@@ -247,7 +247,7 @@ def test_url_con_navegador_abierto_es_pestana_nueva(engine):
 
 def test_url_con_navegador_cerrado_lo_abre(engine):
     r = engine.execute(engine.plan("pon youtube music"))
-    assert r.ok and "Abriendo Brave Origin" in r.message
+    assert r.ok and "Abriendo Navegador Web" in r.message
     assert engine.runner.spawned[-1][0] == "/usr/bin/brave-origin"
     assert not any(c[:2] == ["wmctrl", "-x"] for c in engine.runner.ran)
 

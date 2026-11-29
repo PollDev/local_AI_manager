@@ -17,7 +17,7 @@ Internet solo hace falta para la instalación y para descargar el motor y los mo
 5. [Uso](#uso)
 6. [Rutas y archivos](#rutas-y-archivos)
 7. [Decisiones de diseño](#decisiones-de-diseño)
-8. [Hardware y modelos](#hardware-y-modelos) (y [muestreo por modelo](#muestreo-por-modelo))
+8. [Modelos según la VRAM](#modelos-según-la-vram) (y [muestreo por modelo](#muestreo-por-modelo))
 9. [Problemas encontrados y soluciones](#problemas-encontrados-y-soluciones)
 10. [Estado de las pruebas](#estado-de-las-pruebas)
 11. [Cambios](#cambios)
@@ -41,7 +41,7 @@ Tener un asistente de IA propio, privado y local que:
 ### Pestaña Servidor
 - Arranca y para `llama-server` (llama.cpp) como proceso hijo de la app: no queda nada en segundo plano al cerrarla.
 - Selección de modelo `.gguf` desde la carpeta de modelos (detecta modelos partidos e ignora `mmproj`).
-- **Perfiles** (Torre, Portátil…) con modelo, capas en GPU, contexto, puerto y razonamiento. Se elige el perfil automáticamente por `hostname`.
+- **Perfiles** (uno por equipo, p. ej. sobremesa y portátil) con modelo, capas en GPU, contexto, puerto y razonamiento. Se elige el perfil automáticamente por `hostname`.
 - Capas en GPU con opción **Auto**: llama.cpp las ajusta según la VRAM libre.
 - Estado del servidor (Parado / Cargando / Listo / Error), consultando `/health`.
 - Monitor de **VRAM** con `nvidia-smi`.
@@ -90,7 +90,7 @@ Tener un asistente de IA propio, privado y local que:
   - **Volumen**: «sube/baja el volumen», «silencia», «activa el sonido», «volumen al 30» (`wpctl` o `pactl`, sin pasar del 100 %).
   - **Cerrar**: «cierra la calculadora» (cierre normal con `wmctrl`: si hay algo sin guardar, la app pregunta).
   - «Abre Blender» usa el botón **Abrir Blender** de su pestaña (aislado si lo tienes activado).
-- **Navegador por defecto**: las webs se abren en el que tengas definido en el sistema (p. ej. Brave Origin). Si ya está abierto, la página sale en una **pestaña nueva de su ventana** (se le pasa la URL al propio navegador, nunca con `--new-window`) y se trae la ventana al frente. Si no hay navegador por defecto, `xdg-open`.
+- **Navegador por defecto**: las webs se abren en el que tengas definido en el sistema (Brave, Firefox, Chrome…). Si ya está abierto, la página sale en una **pestaña nueva de su ventana** (se le pasa la URL al propio navegador, nunca con `--new-window`) y se trae la ventana al frente. Si no hay navegador por defecto, `xdg-open`.
 - **Camino rápido sin modelo**: reglas en español que quitan cortesías y relleno («oye», «por favor», «¿puedes…?»). Responde al instante, también con el servidor parado.
 - **Modelo de respaldo**: si la frase no encaja y el servidor está listo, el modelo elige **una** acción de una lista cerrada (abrir app, abrir sitio, buscar, música, volumen, cerrar o «ninguna») con un esquema JSON. El código lo vuelve a comprobar: solo apps instaladas y sitios de la lista, nunca comandos ni URL inventadas. Lo que no es una orden se lo dice en una frase («eso pídeselo al asistente de archivos»).
 - **En las pestañas de asistente** (casilla **⚡ Órdenes rápidas**): lo que es claramente una orden se ejecuta al momento y sale en el chat con ⚡; lo demás va al asistente como siempre. No se cogen frases con archivos o rutas («abre rig.py», «abre ~/Descargas») ni búsquedas sin sitio («busca fotos de perros»), que siguen siendo del asistente.
@@ -149,7 +149,7 @@ Tener un asistente de IA propio, privado y local que:
 
 ### Blender
 - **Puente Local AI Bridge** (Blender 4.2+, probado con 5.2): botón **Instalar en Blender** en el asistente, con Blender cerrado. La app pregunta a **tu** Blender (en segundo plano, con tus preferencias) qué directorios de scripts tienes y te deja elegir el destino:
-  - **Addon en un directorio de scripts tuyo** (salen primero; p. ej. uno en MEGA, que así llega también al portátil): se copia en `<carpeta>/addons/local_ai_bridge/` con su `bl_info`.
+  - **Addon en un directorio de scripts tuyo** (salen primero; p. ej. uno sincronizado en la nube, que así llega a tus otros equipos): se copia en `<carpeta>/addons/local_ai_bridge/` con su `bl_info`.
   - **Extensión** en *User Default* (`blender --command extension install-file -r user_default -e`).
   - **Addon en los scripts de usuario** de Blender (`~/.config/blender/<versión>/scripts/addons`).
   Después lo activa en tus preferencias, quita otras copias del puente para que no choquen y dice en el chat la ruta exacta y qué Blender ha usado. El destino elegido se recuerda. Si algo falla, se puede arrastrar `~/.local/share/local-ai-manager/local_ai_bridge.zip` sobre Blender.
@@ -157,7 +157,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Seguridad del puente**: escucha solo en `127.0.0.1:27560` y exige una clave aleatoria que genera la app en `~/.config/local-ai-manager/blender_bridge.json` (permisos 600); si Blender es flatpak, el puente la busca también en `~/.config`. Cada orden se ejecuta en el hilo principal de Blender (cola + `bpy.app.timers`).
 - **Fila Blender** en el asistente: casilla para activar las herramientas, estado (● conectado · archivo · modo), **Abrir Blender** (siempre una ventana nueva, nunca sustituye la abierta) y ⚙ para elegir el ejecutable. Busca Blender en el PATH, snap, `~/blender*/`, `/opt/blender*/` y flatpak.
 - **Consultas** (libres, código fijo de la extensión, no escrito por el modelo): `blender_status`, `blender_scene`, `blender_armature` (huesos, padre, deform, colecciones de huesos, constraints con target/subtarget, custom shapes; `detail` añade head/tail/longitud/modo de rotación), `blender_mesh` (vertex groups, modificadores, shape keys, materiales, UV) y `blender_operators` (solo los operadores de **tus** addons, con sus propiedades; los que trae Blender se descartan por su ruta de instalación).
-- **Cambios** (solo **proponen**, van al plan): `blender_propose_operator` (uno de tus operadores con propiedades) y `blender_propose_script` (script `bpy` completo; se comprueba la sintaxis al proponerlo y el código se ve con doble clic en el plan). El prompt le da tus encabezados de siempre (`rig`/`pBones`/`eBones` o `rigs`/`meshes`).
+- **Cambios** (solo **proponen**, van al plan): `blender_propose_operator` (uno de tus operadores con propiedades) y `blender_propose_script` (script `bpy` completo; se comprueba la sintaxis al proponerlo y el código se ve con doble clic en el plan). El prompt le da unos encabezados fijos para los scripts (`rig`/`pBones`/`eBones` o `rigs`/`meshes`).
 - **Antes de enseñarte un script** se comprueba contra tu Blender que existen todos los `bpy.ops` que usa; si alguno no existe, el modelo recibe el error con los operadores parecidos y lo corrige antes de proponerlo. El prompt le pide usar la API de datos (`edit_bones.new()`, `objects.new()`…) en vez de `bpy.ops`.
 - Al aplicar, se ejecutan **después** de los cambios de archivos, dentro de un contexto con la vista 3D (para que funcionen los `bpy.ops`), y cada uno deja un paso de deshacer: **Ctrl+Z en Blender** los revierte («Deshacer último» no los cubre). La salida (`print`) o el error (traceback limpio) se muestran en el chat. **Si un script falla, el error se envía solo al modelo**, que propone una corrección (que vuelves a aprobar).
 - **API de tu Blender** (`blender_api`): propiedades (tipo, opciones de un enum, rangos), funciones de una clase de `bpy.types` (`PoseBone`), una propiedad suelta (`PoseBone.rotation_mode`), parámetros de un operador (`bpy.ops.armature.symmetrize`) o búsqueda por nombre. Sale de la introspección RNA del Blender abierto, así que coincide exactamente con tu versión. El prompt le pide consultarla antes de escribir un script si duda de un nombre.
@@ -293,7 +293,7 @@ Si venías de la versión anterior (pip `--user`), el instalador indica cómo qu
 
 Después, la primera vez que se abre la app:
 1. **Descargas → Motor** → Instalar (Automático).
-2. **Descargas → Modelos** → descargar el modelo recomendado (o uno de Qwen, ver [Hardware y modelos](#hardware-y-modelos)).
+2. **Descargas → Modelos** → descargar el modelo recomendado (o uno de Qwen, ver [Modelos según la VRAM](#modelos-según-la-vram)).
 3. (Opcional) **Descargas → Voz** → Whisper small y Piper davefx.
 4. **Servidor → ▶ Arrancar**.
 
@@ -307,7 +307,7 @@ Con la app cerrada. Quita siempre el programa (app, entorno virtual, lanzador, e
 
 | Qué | Por defecto |
 |---|---|
-| Puente de Blender: lo desactiva en tus preferencias (con Blender cerrado) y borra sus copias, también las de un directorio de scripts sincronizado (MEGA), que desaparecen en tus otros equipos | Sí |
+| Puente de Blender: lo desactiva en tus preferencias (con Blender cerrado) y borra sus copias, también las de un directorio de scripts sincronizado en la nube, que desaparecen en tus otros equipos | Sí |
 | Atajos de Cinnamon que lanzan la app (`--talk`, `--do`) | Sí |
 | Motor llama.cpp descargado | Sí |
 | Historial de deshacer y copias de los archivos editados | No |
@@ -367,7 +367,7 @@ Argumentos con los que se lanza `llama-server`:
 ## Decisiones de diseño
 
 - **llama.cpp directo en lugar de Ollama**: no deja ningún servicio de systemd en segundo plano, da control total sobre los parámetros y libera la VRAM en cuanto se para.
-- **Interfaz en PySide6**: Python, como el resto de las herramientas del autor, con licencia LGPL.
+- **Interfaz en PySide6**: Python de principio a fin, con licencia LGPL.
 - **Entorno virtual propio**: las dependencias no se mezclan con las del sistema y desinstalar es borrar una carpeta.
 - **Parada manual del servidor**: no se apaga solo por inactividad.
 - **Ventana normal**, sin bandeja del sistema.
@@ -388,23 +388,25 @@ Argumentos con los que se lanza `llama-server`:
 - **Audio comprobado en un proceso aparte**: un fallo de Qt Multimedia no puede tumbar la app.
 - **Hilos sin padre con `QThread.finished`** para el hash y la extracción: nunca se destruye un hilo que sigue vivo.
 
-## Hardware y modelos
+## Modelos según la VRAM
 
-Equipos de referencia:
-- **Torre**: Ryzen 7 5800X, RTX 3070 (8 GB), 32 GB de RAM, Linux Mint (Cinnamon).
-- **Portátil**: i7-11375H, RTX 3060 Max-Q (6 GB), 32 GB de RAM, Linux Mint (Cinnamon).
+| VRAM de la GPU | Modelo recomendado |
+|---|---|
+| 6 GB | Nemotron 3 Nano 4B o Qwen3.5 4B (Q4_K_M) |
+| 8 GB | Nemotron Nano 9B v2 o Qwen3.5 9B (Q4_K_M) |
+| 8 GB + 32 GB de RAM | MoE de 30–35B (Nemotron 3 Nano 30B-A3B, Qwen3.6 35B-A3B) repartidos con `--n-cpu-moe` |
 
 Modelos:
 - **Nemotron Nano 9B v2 Q4_K_M** (~6,1 GB): el recomendado para 8 GB. Necesita `-np 1` para caber junto al escritorio.
 - **Nemotron Nano 9B v2 IQ4_XS** (~5 GB): ahorra ~1 GB con una pérdida mínima de calidad.
-- **Nemotron 3 Nano 4B Q4_K_M** (~2,6 GB): para el portátil o para tenerlo abierto junto a Blender. Es menos fiable usando herramientas y editando.
+- **Nemotron 3 Nano 4B Q4_K_M** (~2,6 GB): para GPU de 6 GB o para tenerlo abierto junto a Blender. Es menos fiable usando herramientas y editando.
 - **Nemotron 3 Nano 30B-A3B** (~23 GB): opción avanzada repartida entre VRAM y RAM con `--n-cpu-moe`.
 
 Modelos Qwen (catálogo desde la 1.3):
 - **Qwen3 4B / 8B Q4_K_M** (`Qwen/Qwen3-*-GGUF`): GGUF **oficiales de Qwen**, de la generación anterior. 4B para 6 GB, 8B para 8 GB. También en ModelScope.
-- **Qwen3.5 4B / 9B Q4_K_M** (`unsloth/Qwen3.5-*-GGUF`): Qwen no publica GGUF de la 3.5, así que son de la comunidad. 4B para el portátil, 9B para la torre. Necesitan un motor llama.cpp de 2026 (arquitectura `qwen35`): actualizar el motor antes.
+- **Qwen3.5 4B / 9B Q4_K_M** (`unsloth/Qwen3.5-*-GGUF`): Qwen no publica GGUF de la 3.5, así que son de la comunidad. 4B para 6 GB, 9B para 8 GB. Necesitan un motor llama.cpp de 2026 (arquitectura `qwen35`): actualizar el motor antes.
 - **Qwen3.6 35B-A3B Q4_K_M** (`unsloth/Qwen3.6-35B-A3B-GGUF`, ~22 GB): MoE con 3B activos, repartido entre VRAM y RAM con `--n-cpu-moe`, igual que el Nemotron 30B-A3B. Con 32 GB de RAM va justo.
-- **Visión**: Qwen3.5 4B y 9B la tienen con su `mmproj` (unos 0,6–0,9 GB más). En la torre, el 9B con visión va justo en 8 GB: si falta VRAM, *Proyector en CPU* o el 4B. El **Nemotron 3 Nano Omni 30B-A3B** (catálogo, `ggml-org/NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-GGUF`, Q4_K_M de 22,4 GB) es la opción Nemotron con visión, repartido entre VRAM y RAM con `--n-cpu-moe`. El Nemotron Nano 9B v2 no tiene visión.
+- **Visión**: Qwen3.5 4B y 9B la tienen con su `mmproj` (unos 0,6–0,9 GB más). Con 8 GB, el 9B con visión va justo: si falta VRAM, *Proyector en CPU* o el 4B. El **Nemotron 3 Nano Omni 30B-A3B** (catálogo, `ggml-org/NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-GGUF`, Q4_K_M de 22,4 GB) es la opción Nemotron con visión, repartido entre VRAM y RAM con `--n-cpu-moe`. El Nemotron Nano 9B v2 no tiene visión.
 
 Contexto: 16K funciona; se recomienda probar 32K si sobra VRAM (los modelos híbridos tienen poca caché KV).
 
@@ -486,17 +488,17 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pytest -q tests
 ```
 
-**Pendiente en el equipo real:**
-- **Órdenes rápidas en tu torre**: que `xdg-settings` devuelva Brave Origin, la pestaña nueva en la ventana abierta y traerla al frente con `wmctrl` (Cinnamon puede marcarla como «pide atención» en vez de subirla), `playerctl` con YouTube Music en Brave, los nombres reales de tus apps en Mint (Calculadora, Editor de textos…) y el modelo de respaldo con Nemotron y Qwen.
-- **Blender aislado en tu torre**: el perfil de AppArmor, la GPU NVIDIA dentro de `bwrap` (si fallara, puede hacer falta el `/proc` del sistema), X11, abrir y guardar en las carpetas permitidas, y el modo autónomo con una tarea real de rigging.
-- **Blender 5.2 con interfaz**: capturas por área y `clean=true` (`render.opengl` necesita pantalla), instalar desde la app en tu directorio de scripts, autoconexión al abrir, `screenshot_area` para `blender_look` (sin pantalla no se puede probar), operadores que dependen de la vista 3D, Ctrl+Z tras un script, y lo bien que escribe `bpy` el modelo local con tus rigs.
-- **Visión real**: Qwen3.5 4B/9B con su `mmproj` en la torre y el portátil (VRAM, segundos por imagen, acierto con animales), que el motor actual acepte `response_format` con imágenes y que `/props` informe de `modalities`. Hay avisos de que en `llama-server` la codificación de imágenes puede ir muy lenta con proyectores BF16: por eso se prefiere F16.
+**Pendiente de probar en hardware real:**
+- **Órdenes rápidas en un escritorio real**: que `xdg-settings` devuelva el navegador por defecto, la pestaña nueva en la ventana abierta y traerla al frente con `wmctrl` (Cinnamon puede marcarla como «pide atención» en vez de subirla), `playerctl` con YouTube Music en un navegador Chromium, los nombres de las apps de Linux Mint (Calculadora, Editor de textos…) y el modelo de respaldo con Nemotron y Qwen.
+- **Blender aislado en Linux Mint 22 con NVIDIA**: el perfil de AppArmor, la GPU NVIDIA dentro de `bwrap` (si fallara, puede hacer falta el `/proc` del sistema), X11, abrir y guardar en las carpetas permitidas, y el modo autónomo con una tarea real de rigging.
+- **Blender 5.2 con interfaz**: capturas por área y `clean=true` (`render.opengl` necesita pantalla), instalar desde la app en un directorio de scripts propio, autoconexión al abrir, `screenshot_area` para `blender_look` (sin pantalla no se puede probar), operadores que dependen de la vista 3D, Ctrl+Z tras un script, y lo bien que escribe `bpy` el modelo local con rigs reales.
+- **Visión real**: Qwen3.5 4B/9B con su `mmproj` en GPU de 6 y 8 GB (VRAM, segundos por imagen, acierto con animales), que el motor actual acepte `response_format` con imágenes y que `/props` informe de `modalities`. Hay avisos de que en `llama-server` la codificación de imágenes puede ir muy lenta con proyectores BF16: por eso se prefiere F16.
 - **ModelScope real**: el formato de su API se ha implementado según su documentación y clientes existentes y se ha probado contra un servidor simulado, pero no contra modelscope.cn. Comprobar que lista y descarga (y que los repos del catálogo existen allí: si no, la fila dice «No está en esta fuente»).
 - Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
 - Toda la parte de voz: grabación, reproducción, Whisper y Piper con modelos reales, latencia, atajo `--talk` en Cinnamon.
-- **PDF reales tuyos**: facturas, manuales y escaneados (no hay OCR: un escaneado sale sin texto), y lo que tarda uno de cientos de páginas.
-- **Fechas con tus fotos reales**: HEIC del móvil (el EXIF se busca en los primeros 2 MB), RAW de tu cámara, vídeos del móvil (algunas cámaras guardan la hora local en vez de UTC y saldrían desplazados) y la velocidad de `find_duplicates` en una carpeta grande.
+- **PDF reales**: facturas, manuales y escaneados (no hay OCR: un escaneado sale sin texto), y lo que tarda uno de cientos de páginas.
+- **Fechas con fotos reales**: HEIC de móvil (el EXIF se busca en los primeros 2 MB), RAW de cámaras, vídeos de móvil (algunas cámaras guardan la hora local en vez de UTC y saldrían desplazados) y la velocidad de `find_duplicates` en una carpeta grande.
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
@@ -534,7 +536,7 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 
 ## Hoja de ruta
 
-- [ ] Probar la voz de principio a fin en la torre y ajustar la latencia.
+- [ ] Probar la voz de principio a fin en un equipo real y ajustar la latencia.
 - [ ] Voz propia: entrenar una voz de **Piper** clonada a partir de las voces «cálida» y «narradora» de Qwen3-TTS VoiceDesign, para que siga yendo por CPU.
 - [ ] Modo **manos libres** con detección de voz (Silero VAD).
 - [ ] Mostrar en el chat la respuesta según llega (*streaming* visual).

@@ -88,7 +88,7 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
     out="$("${UN[@]}" bridge-list 2>&1)" || rc=$?
     [[ -n "$out" ]] && echo "$out"
     if [[ $rc -eq 0 ]]; then
-        echo "  Si una de esas carpetas está sincronizada (MEGA…), desaparece también en tus otros equipos."
+        echo "  Si una de esas carpetas está sincronizada en la nube, desaparece también en tus otros equipos."
         if ask "¿Quitar el puente de Blender?"; then
             while pgrep -x blender >/dev/null 2>&1; do
                 local ans
