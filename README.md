@@ -77,7 +77,7 @@ Tener un asistente de IA propio, privado y local que:
 
 ### Dos asistentes, dos pestañas
 - **Asistente de archivos**: organizar, leer y editar archivos, y la visión para imágenes. No carga nada de Blender.
-- **Asistente de Blender**: su propia pestaña, con su prompt de rigging, sus herramientas (las de Blender, buscar `.blend` con `list_dir`/`search` y el plan), su conversación, su plan y su voz. No carga las reglas de organizar archivos, así que gasta menos contexto y el modelo se confunde menos.
+- **Asistente de Blender**: su propia pestaña, con su prompt de rigging, sus herramientas (las de Blender, buscar `.blend` con `list_dir`/`search` y el plan), su contexto (`contexto_blender.md`, además del general), su conversación, su plan y su voz. No carga las reglas de organizar archivos, así que gasta menos contexto y el modelo se confunde menos.
 - El atajo global `--talk` va a la pestaña de asistente que tengas abierta; desde **Servidor** u **Órdenes**, a las órdenes rápidas.
 
 ### Pestaña Órdenes (órdenes rápidas, estilo Siri)
@@ -138,12 +138,12 @@ Tener un asistente de IA propio, privado y local que:
 - **Deshacer último**: revierte la última tanda (movimientos, carpetas creadas, papelera, ediciones y archivos creados). Guarda las 20 últimas. Antes de revertir cada operación se comprueba que nada haya cambiado después (hash de ediciones y archivos creados, existencia de origen y destino).
 - **Ediciones seguras**: se guarda una copia del original y se mantienen la codificación y los permisos (un `.sh` sigue siendo ejecutable). Si el archivo ha cambiado desde que se propuso la edición, no se sobrescribe. Si un archivo latin-1 va a pasar a UTF-8 porque el texto nuevo no cabe en latin-1, se avisa.
 - **Muestreo por modelo**: temperatura y demás parámetros según la familia (Nemotron, Qwen) y el modo, y `enable_thinking` explícito en cada petición.
-- **Contexto personal** (`contexto.md`) editable con el botón «Mi contexto…».
+- **Contexto personal** (`contexto.md`) editable con el botón «Mi contexto…». Lo usan los dos asistentes.
 - **Gestión del contexto del modelo**: recorta los resultados antiguos, olvida los turnos más viejos si hace falta y, si el servidor rechaza la petición por tamaño, recalibra su estimación y reintenta.
 - Respuestas en *streaming* (SSE), con vuelta automática al modo normal si el servidor no lo admite.
 
 ### Pestaña Asistente de Blender
-- **Cabecera**: estado de Blender (versión, «🛡 aislado» o «⚠ sin aislar», archivo, modo y objeto activo), modo **Propuestas / 🤖 Autónomo**, casilla **🛡 Aislar** y los botones **Abrir Blender**, **Abrir .blend…** (si el archivo está fuera de las carpetas de trabajo y Blender va aislado, ofrece añadir su carpeta), **Instalar en Blender**, **Mi contexto…** y ⚙ (ejecutable).
+- **Cabecera**: estado de Blender (versión, «🛡 aislado» o «⚠ sin aislar», archivo, modo y objeto activo), modo **Propuestas / 🤖 Autónomo**, casilla **🛡 Aislar** y los botones **Abrir Blender**, **Abrir .blend…** (si el archivo está fuera de las carpetas de trabajo y Blender va aislado, ofrece añadir su carpeta), **Instalar en Blender**, **Mi contexto…** (abre `contexto_blender.md`: cómo trabajas en Blender, cómo empiezan tus scripts, cómo nombras huesos y objetos y reglas para el asistente) y ⚙ (ejecutable).
 - **Carpetas de trabajo propias** (`blender.work_dirs` en la configuración), independientes de las del asistente de archivos: son los `.blend` que puede buscar, abrir y consultar, y las únicas carpetas donde Blender aislado puede guardar.
 - **Abajo, dos pestañas**: **Plan** (lo que espera tu aprobación, con «Restauración…» para abrir la carpeta de puntos de restauración; «Deshacer último» no aparece porque en Blender se deshace con Ctrl+Z) y **Actividad**: cada script del modo autónomo con su hora y ✓, ✗ o ⛔ (bloqueado por la vigilancia). Doble clic muestra el código, la salida y el error.
 
@@ -157,7 +157,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Seguridad del puente**: escucha solo en `127.0.0.1:27560` y exige una clave aleatoria que genera la app en `~/.config/local-ai-manager/blender_bridge.json` (permisos 600); si Blender es flatpak, el puente la busca también en `~/.config`. Cada orden se ejecuta en el hilo principal de Blender (cola + `bpy.app.timers`).
 - **Fila Blender** en el asistente: casilla para activar las herramientas, estado (● conectado · archivo · modo), **Abrir Blender** (siempre una ventana nueva, nunca sustituye la abierta) y ⚙ para elegir el ejecutable. Busca Blender en el PATH, snap, `~/blender*/`, `/opt/blender*/` y flatpak.
 - **Consultas** (libres, código fijo de la extensión, no escrito por el modelo): `blender_status`, `blender_scene`, `blender_armature` (huesos, padre, deform, colecciones de huesos, constraints con target/subtarget, custom shapes; `detail` añade head/tail/longitud/modo de rotación), `blender_mesh` (vertex groups, modificadores, shape keys, materiales, UV) y `blender_operators` (solo los operadores de **tus** addons, con sus propiedades; los que trae Blender se descartan por su ruta de instalación).
-- **Cambios** (solo **proponen**, van al plan): `blender_propose_operator` (uno de tus operadores con propiedades) y `blender_propose_script` (script `bpy` completo; se comprueba la sintaxis al proponerlo y el código se ve con doble clic en el plan). El prompt le da unos encabezados fijos para los scripts (`rig`/`pBones`/`eBones` o `rigs`/`meshes`).
+- **Cambios** (solo **proponen**, van al plan): `blender_propose_operator` (uno de tus operadores con propiedades) y `blender_propose_script` (script `bpy` completo; se comprueba la sintaxis al proponerlo y el código se ve con doble clic en el plan). El prompt no trae encabezados fijos: si en «Mi contexto…» de esta pestaña dices cómo empiezan tus scripts o cómo nombras huesos y objetos, los sigue; si no, empieza por `import bpy` y toma el objeto activo o la selección.
 - **Antes de enseñarte un script** se comprueba contra tu Blender que existen todos los `bpy.ops` que usa; si alguno no existe, el modelo recibe el error con los operadores parecidos y lo corrige antes de proponerlo. El prompt le pide usar la API de datos (`edit_bones.new()`, `objects.new()`…) en vez de `bpy.ops`.
 - Al aplicar, se ejecutan **después** de los cambios de archivos, dentro de un contexto con la vista 3D (para que funcionen los `bpy.ops`), y cada uno deja un paso de deshacer: **Ctrl+Z en Blender** los revierte («Deshacer último» no los cubre). La salida (`print`) o el error (traceback limpio) se muestran en el chat. **Si un script falla, el error se envía solo al modelo**, que propone una corrección (que vuelves a aprobar).
 - **API de tu Blender** (`blender_api`): propiedades (tipo, opciones de un enum, rangos), funciones de una clase de `bpy.types` (`PoseBone`), una propiedad suelta (`PoseBone.rotation_mode`), parámetros de un operador (`bpy.ops.armature.symmetrize`) o búsqueda por nombre. Sale de la introspección RNA del Blender abierto, así que coincide exactamente con tu versión. El prompt le pide consultarla antes de escribir un script si duda de un nombre.
@@ -312,7 +312,7 @@ Con la app cerrada. Quita siempre el programa (app, entorno virtual, lanzador, e
 | Motor llama.cpp descargado | Sí |
 | Historial de deshacer y copias de los archivos editados | No |
 | Puntos de restauración de Blender | No |
-| Configuración (perfiles, carpetas, `contexto.md`, clave del puente); si se queda, una instalación nueva la recupera | No |
+| Configuración (perfiles, carpetas, `contexto.md` y `contexto_blender.md`, clave del puente); si se queda, una instalación nueva la recupera | No |
 | Carpeta de modelos entera (también los de voz) | No |
 
 Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, `wmctrl`, `playerctl`, `bubblewrap`, `python3-venv`) no se tocan.
@@ -343,7 +343,8 @@ Atajos para órdenes concretas (sin hablar):
 | Ruta | Contenido |
 |---|---|
 | `~/.config/local-ai-manager/config.json` | Configuración, perfiles, args extra de cada modelo (`model_args`), carpetas permitidas, voz, motor activo y anterior |
-| `~/.config/local-ai-manager/contexto.md` | Contexto personal para el asistente |
+| `~/.config/local-ai-manager/contexto.md` | Contexto personal para los dos asistentes |
+| `~/.config/local-ai-manager/contexto_blender.md` | Contexto solo para el asistente de Blender (scripts, nombres, reglas) |
 | `~/.config/local-ai-manager/blender_bridge.json` | Puerto y clave del puente con Blender (600) |
 | `~/.local/share/local-ai-manager/local_ai_bridge.zip` | Extensión de Blender empaquetada |
 | `~/.local/bin/local-ai-manager` | Lanzador (usa el Python del entorno virtual) |
@@ -448,7 +449,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 351 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 354 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -469,7 +470,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Modo autónomo (puente simulado): herramienta oculta sin el modo, rechazo de scripts fuera de `bpy` y de Blender sin aislar, ejecución vigilada con límite de 60 s, un solo punto de restauración por tarea, acciones bloqueadas que vuelven al modelo, límite de scripts y la opción de no exigir aislamiento; advertencias guardadas en el plan, límite de 300 s al aplicar, diálogo de Aplicar con los motivos, casillas guardadas y prompt.
 - Con `bpy` real: vigilancia (escribir, `__import__`, `__subclasses__`, red, borrar, `wm`, excepción tragada; leer sí; sin `strict` no se vigila), límite de tiempo con bucles infinitos (también con `except`), puntos de restauración con rotación y **el puente dentro de `bwrap`** por socket de archivo (escribe en su carpeta, no ve `~/.ssh`, no puede borrar su addon).
 - Seguir sin preguntar en modo autónomo: continúa tras «¿Procedemos?», «¿Aceptas?» o «¿Quieres que continúe?», como máximo 3 veces; no fuerza las preguntas de verdad, las tareas terminadas ni el modo Propuestas (12 frases de ejemplo). Con `bpy`: `exit()` termina el script sin error, el armature en modo edición se lee con sus huesos nuevos y **la receta de skinning deforma de verdad** (al mover un hueso se mueve solo su vértice).
-- Dos pestañas: nombres, herramientas de cada una (archivos sin Blender, Blender sin proponer cambios de archivos), prompt de rigging propio, carpetas de trabajo como raíces y como escritura del sandbox, atajo de voz a la pestaña abierta, modo Propuestas/Autónomo guardado, plan independiente y pestaña Actividad (✓, ✗ y ⛔, contador y detalle con código y error).
+- Dos pestañas: nombres, herramientas de cada una (archivos sin Blender, Blender sin proponer cambios de archivos), prompt de rigging propio, carpetas de trabajo como raíces y como escritura del sandbox, atajo de voz a la pestaña abierta, modo Propuestas/Autónomo guardado, plan independiente y pestaña Actividad (✓, ✗ y ⛔, contador y detalle con código y error). Contexto de Blender: plantilla sin datos que no llega al modelo, no se pisa el archivo existente, solo lo carga el asistente de Blender, el prompt no trae encabezados fijos y cada botón «Mi contexto…» abre su archivo.
 - Modo autónomo sin interrupciones: un script solo `bpy` propuesto se ejecuta en el acto (y va al plan si Blender no está aislado), el resultado de un script que falla no se confunde con un fallo de la herramienta, prompt autónomo sin las reglas contradictorias y aviso de plan inventado. Con `bpy`: la receta del prompt (un hueso por vértice partiendo del cubo en modo edición) funciona en modo vigilado.
 - Flujo de aprobación: «sí» y variantes (y lo que no lo es), «sí» en el chat aplica el plan y un script fallido vuelve al modelo con el traceback, «sí» sin nada pendiente va al modelo; operadores inexistentes rechazados al proponer (con parecidos) y sin comprobar si Blender no está conectado. Con `bpy`: `ops_exist`, `blender_api` sin distinguir mayúsculas y sin clases de operadores entre los parecidos.
 - Documentación de Blender: búsqueda en el manual y en la API, lectura de un resultado entero, consultas solo con palabras vacías, ámbito no válido, identificadores (atributo dentro de una clase, método de `mathutils`, página recortada, listado de `bpy.types.*` recortado, inexistentes), sin `docutils` y la herramienta `blender_docs`. Con `bpy`: elección del área para las capturas.
@@ -503,7 +504,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.15** (leer PDF, metadatos de música y documentos).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.16** (contexto propio del asistente de Blender).
 
 ## Desarrollo y versiones
 

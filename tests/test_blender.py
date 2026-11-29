@@ -30,7 +30,8 @@ class FakeBridge:
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(4)
         self.port = self.sock.getsockname()[1]
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
 
     def _loop(self):
         while True:
@@ -75,7 +76,15 @@ class FakeBridge:
         return {"ok": False, "error": f"Orden desconocida: {cmd!r}"}
 
     def close(self):
+        # shutdown() despierta el accept() del hilo; solo con close() el hilo seguiría
+        # esperando en ese descriptor, que el sistema puede dar al puente de la prueba
+        # siguiente (y respondería con otra clave).
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.sock.close()
+        self.thread.join(2)
 
 
 @pytest.fixture
@@ -281,7 +290,8 @@ def test_blender_que_no_responde(bridge_cfg, tmp_path, monkeypatch):
 def test_prompt_y_resumen(qapp):
     import nm_assistant
     p = nm_assistant.system_prompt(["/tmp"], blender=True)
-    assert "BLENDER" in p and "pBones = rig.pose.bones" in p
+    assert "BLENDER" in p and "edit_bones.new()" in p
+    assert "pBones" not in p and "rigger" not in p             # nada de un usuario concreto
     assert "BLENDER" not in nm_assistant.system_prompt(["/tmp"])
     assert nm_assistant.summarize("blender_propose_script", {}, {"lines": 12}) == \
         "propone script de Blender (12 líneas)"

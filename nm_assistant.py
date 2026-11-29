@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QPlainTe
                                QTableWidgetItem, QTextBrowser, QVBoxLayout,
                                QWidget)
 
-from nm_common import (ensure_context_file, load_user_context,
+from nm_common import (BLENDER_CONTEXT_PATH, ensure_context_file, load_user_context,
                        save_config)
 from nm_voice import (Recorder, audio_check, SentenceSplitter, Speaker, SttWorker, find_stt_models,
                       find_tts_voices, voice_deps_missing)
@@ -80,7 +80,7 @@ descargar su proyector («＋ Visión» en Descargas) y arrancar el servidor con
 
 
 BLENDER_RULE = """
-14. BLENDER: el usuario es rigger y tiene Blender abierto con un puente. Para mirar la escena \
+14. BLENDER: el usuario tiene Blender abierto con un puente. Para mirar la escena \
 usa blender_status, blender_scene, blender_armature, blender_mesh y blender_file_info (no hace \
 falta permiso); para un .blend que no está abierto, blender_inspect_file. Si no estás seguro \
 del nombre de una propiedad, enum u operador de bpy, consúltalo con blender_api antes de \
@@ -91,23 +91,10 @@ haga. {how} El script debe ser completo y autocontenido, solo bpy/mathutils, sin
 archivos del disco ni la red, y debe imprimir un resumen de lo que ha hecho. En los scripts usa la API de datos \
 (rig.data.edit_bones.new(), bpy.data.objects.new(), pose_bone.constraints.new()…) en vez de \
 bpy.ops, que depende del contexto; bpy.ops solo para cambiar de modo \
-(bpy.ops.object.mode_set). Usa estos encabezados según el caso:
-- solo armatures:
-import bpy
-
-rig = bpy.context.active_object
-pBones = rig.pose.bones
-eBones = rig.data.edit_bones
-- armatures y mallas:
-import bpy
-
-rigs = [o for o in bpy.context.selected_objects if o.type == 'ARMATURE']
-meshes = [o for o in bpy.context.selected_objects if o.type == 'MESH']
-
-rig = rigs[0]
-pBones = rig.pose.bones
-eBones = rig.data.edit_bones
-(eBones solo tiene huesos en modo edición.) Para crear un armature nuevo y añadirle huesos:
+(bpy.ops.object.mode_set). Si el contexto del usuario dice cómo empiezan sus scripts o \
+cómo nombra huesos y objetos, síguelo al pie de la letra. Si no, empieza por import bpy y toma \
+el objeto de bpy.context.active_object o de bpy.context.selected_objects (filtrando por \
+o.type == 'ARMATURE' o 'MESH'). (rig.data.edit_bones solo tiene huesos en modo edición.) Para crear un armature nuevo y añadirle huesos:
 if bpy.context.object and bpy.context.object.mode != 'OBJECT':
     bpy.ops.object.mode_set(mode='OBJECT')
 arm = bpy.data.armatures.new("Rig")
@@ -188,7 +175,7 @@ nombres de objetos ni de huesos.
         chr(10) + "14. BLENDER:", chr(10) + "5. BLENDER:")}
 {"" if autonomous else "6. Los cambios esperan en el plan hasta que el usuario pulsa «Aplicar» (o responde «sí»). Nunca digas que algo está hecho antes de recibir el resultado."}{AUTONOMOUS_RULE.replace("15. MODO", "6. MODO") if autonomous else ""}
 
-Fecha de hoy: {date.today().isoformat()}""" + _user_context_block() + \
+Fecha de hoy: {date.today().isoformat()}""" + _user_context_block(blender=True) + \
         (VOICE_RULES if voice else "")
 
 
@@ -240,12 +227,18 @@ en la imagen (objetos, personas, texto).
 Fecha de hoy: {date.today().isoformat()}""" + _user_context_block()
 
 
-def _user_context_block() -> str:
+def _user_context_block(blender: bool = False) -> str:
+    out = ""
     ctx = load_user_context()
-    if not ctx:
-        return ""
-    return ("\n\nContexto del usuario (cómo trabaja y sus preferencias; síguelo salvo que "
-            "contradiga las reglas anteriores):\n" + ctx)
+    if ctx:
+        out += ("\n\nContexto del usuario (cómo trabaja y sus preferencias; síguelo salvo que "
+                "contradiga las reglas anteriores):\n" + ctx)
+    bctx = load_user_context(BLENDER_CONTEXT_PATH) if blender else ""
+    if bctx:
+        out += ("\n\nContexto del usuario para Blender (cómo trabaja, cómo empiezan sus scripts "
+                "y cómo nombra las cosas; síguelo salvo que contradiga las reglas anteriores):\n"
+                + bctx)
+    return out
 
 
 def default_folders() -> list[dict]:
@@ -740,7 +733,7 @@ class AssistantTab(QWidget):
         rem.clicked.connect(self._remove_folder)
         ctx = QPushButton("Mi contexto…")
         ctx.setToolTip("Abre contexto.md: cómo trabajas, convenciones de nombres, reglas…")
-        ctx.clicked.connect(self._edit_context)
+        ctx.clicked.connect(lambda: self._edit_context())
         fb.addWidget(add)
         fb.addWidget(rem)
         fb.addStretch()
@@ -884,8 +877,10 @@ class AssistantTab(QWidget):
                                             "Hazlo con Blender cerrado.")
         self.blender_install_btn.clicked.connect(self.install_blender_extension)
         ctx = QPushButton("Mi contexto…")
-        ctx.setToolTip("Abre contexto.md: cómo trabajas, convenciones de nombres, reglas…")
-        ctx.clicked.connect(self._edit_context)
+        ctx.setToolTip("Abre contexto_blender.md: cómo trabajas en Blender, cómo empiezan tus "
+                       "scripts, cómo nombras huesos y objetos… (también usa contexto.md, el "
+                       "general)")
+        ctx.clicked.connect(lambda: self._edit_context(blender=True))
         path_btn = QPushButton("⚙", maximumWidth=30, toolTip="Elegir el ejecutable de Blender")
         path_btn.clicked.connect(self._choose_blender)
         for w in (self.blender_open_btn, open_file, self.blender_install_btn):
@@ -1182,8 +1177,8 @@ class AssistantTab(QWidget):
         save_config(self.cfg)
         self._fill_folders()
 
-    def _edit_context(self):
-        path = ensure_context_file()
+    def _edit_context(self, blender: bool = False):
+        path = ensure_context_file(blender)
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             QMessageBox.information(self, "Mi contexto", f"Edita este archivo:\n{path}")
         else:

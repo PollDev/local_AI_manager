@@ -2,7 +2,11 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### 1.15
+### 1.16
+- **Contexto propio del asistente de Blender** (`contexto_blender.md`): su botón «Mi contexto…» abre ese archivo, con secciones para cómo trabajas en Blender, cómo empiezan tus scripts, cómo nombras huesos y objetos y reglas para el asistente. El asistente de Blender lo usa junto con `contexto.md`; el de archivos no lo carga.
+- **Prompt de Blender genérico**: ya no supone nada del usuario ni trae unos encabezados de script fijos. Sigue los del contexto del usuario si los hay; si no, empieza por `import bpy` y toma el objeto activo o la selección. Las recetas de la API de datos (crear un armature, skinning) siguen igual.
+- **Si tenías tus encabezados en el prompt de antes**: cópialos en «Mi contexto…» de la pestaña de Blender, en «Cómo empiezan mis scripts».
+- Pruebas: el puente simulado se cierra con `shutdown()`. Con solo `close()`, su hilo podía seguir aceptando conexiones en un descriptor reutilizado por el puente de la prueba siguiente, que respondía con otra clave según el orden de las pruebas.
 - **Leer PDF**: `read_file` también devuelve el texto de un PDF, por páginas (`start_page`/`end_page`), con su título, autor y fecha. Avisa si el PDF no tiene texto (escaneado), si está protegido con contraseña o si está dañado.
   - Con **pypdf** (BSD-3), que el instalador añade al entorno virtual.
   - Cada PDF se abre en un **proceso aparte** con límite de 1,5 GB de memoria y 60 s: un PDF mal formado no puede colgar la app ni llenar la RAM.

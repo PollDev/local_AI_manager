@@ -110,10 +110,37 @@ CONTEXT_TEMPLATE = """<!--
 """
 
 
-def load_user_context() -> str:
-    """Contenido de contexto.md sin comentarios HTML ni secciones vacías."""
+BLENDER_CONTEXT_PATH = CONFIG_PATH.parent / "contexto_blender.md"   # solo el asistente de Blender
+
+BLENDER_CONTEXT_TEMPLATE = """<!--
+  Contexto para el asistente de Blender de Local AI Manager (el de archivos no lo lee).
+  El asistente de Blender usa este archivo y también contexto.md, el general.
+  Los comentarios como este se ignoran. Sé breve: todo esto ocupa contexto del modelo.
+-->
+
+## Cómo trabajo en Blender
+<!-- p. ej.: hago rigs de personajes para animación; uso Blender 5.x -->
+
+## Cómo empiezan mis scripts
+<!-- El asistente escribirá así el principio de cada script. P. ej.:
+import bpy
+
+arm = bpy.context.object
+bones = arm.pose.bones
+-->
+
+## Cómo nombro huesos y objetos
+<!-- p. ej.: deformación con prefijo DEF-, controles con CTRL-, lados con .L / .R -->
+
+## Reglas para el asistente
+<!-- p. ej.: no borres nunca huesos; no toques la colección «Referencias» -->
+"""
+
+
+def load_user_context(path: Path | None = None) -> str:
+    """Contenido de contexto.md (o del archivo dado) sin comentarios HTML ni secciones vacías."""
     try:
-        text = CONTEXT_PATH.read_text(encoding="utf-8")
+        text = (path or CONTEXT_PATH).read_text(encoding="utf-8")
     except OSError:
         return ""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
@@ -124,11 +151,14 @@ def load_user_context() -> str:
     return "\n\n".join(kept)[:MAX_CONTEXT_CHARS]
 
 
-def ensure_context_file() -> Path:
-    if not CONTEXT_PATH.exists():
-        CONTEXT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONTEXT_PATH.write_text(CONTEXT_TEMPLATE, encoding="utf-8")
-    return CONTEXT_PATH
+def ensure_context_file(blender: bool = False) -> Path:
+    """Crea con su plantilla, si no existe, contexto.md o (blender=True) contexto_blender.md."""
+    path, template = ((BLENDER_CONTEXT_PATH, BLENDER_CONTEXT_TEMPLATE) if blender
+                      else (CONTEXT_PATH, CONTEXT_TEMPLATE))
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(template, encoding="utf-8")
+    return path
 
 DEFAULT_PROFILE = {
     "hostname": "",          # si coincide con el hostname del equipo, se elige solo
