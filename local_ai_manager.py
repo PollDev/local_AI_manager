@@ -807,6 +807,13 @@ def main() -> int:
     if "--version" in sys.argv:
         print(f"Local AI Manager {APP_VERSION}")
         return 0
+    if "--uninstall" in sys.argv:                # lo hace install.sh (va con la app)
+        script = Path(__file__).resolve().parent / "install.sh"
+        if not script.is_file():
+            print(f"No encuentro {script}: usa «bash install.sh --uninstall» desde el zip.")
+            return 1
+        os.execvp("bash", ["bash", str(script), "--uninstall"])
+        return 1                                 # execvp no vuelve
     for line in migrate_legacy():                # antes se llamaba Nemotron Manager
         print(f"[{APP_ID}] {line}")
     if command_arg(sys.argv) == "":

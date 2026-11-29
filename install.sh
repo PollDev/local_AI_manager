@@ -22,10 +22,166 @@ ask() {  # ask "pregunta" -> 0 si sí (por defecto sí)
 # muere por SIGPIPE, lo que daba por ausente una librería que sí estaba.
 has_lib() { ldconfig -p | grep -F "$1" >/dev/null; }
 
-echo "Local AI Manager $(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
+ask_no() {  # ask_no "pregunta" -> 0 si sí (por defecto no)
+    local ans
+    read -r -p "  $1 [s/N] " ans || ans=""
+    [[ "$ans" =~ ^[sSyY]$ ]]
+}
+
 # Hasta la 1.11 la app se llamaba Nemotron Manager
 OLD_LAUNCHER="$HOME/.local/bin/nemotron-manager"
 OLD_DESKTOP="$HOME/.local/share/applications/nemotron-manager.desktop"
+CONFIG_DIR="$HOME/.config/local-ai-manager"
+
+size_of() {  # tamaño total de las rutas que existan («» si ninguna)
+    local p have=()
+    for p in "$@"; do [[ -e "$p" ]] && have+=("$p"); done
+    if [[ ${#have[@]} -gt 0 ]]; then
+        du -shc "${have[@]}" 2>/dev/null | tail -1 | cut -f1
+    fi
+    return 0      # con set -e, un «nada que medir» no puede cortar la desinstalación
+}
+
+remove() {  # remove ruta… : borra las que existan y lo dice
+    local p
+    for p in "$@"; do
+        if [[ -e "$p" || -L "$p" ]]; then
+            rm -rf -- "$p" && echo "  ✓ Quitado $p" || echo "  ⚠ No se pudo quitar $p"
+        fi
+    done
+}
+
+uninstall() {
+    if [[ -z "${HOME:-}" || "$HOME" == "/" ]]; then
+        echo "✗ HOME no está definido: no desinstalo nada."; exit 1
+    fi
+    echo "Desinstalar Local AI Manager $(cat "$APP_DIR/VERSION" 2>/dev/null || echo)"
+    if pgrep -f "local_ai_manager.py|nemotron_manager.py" >/dev/null 2>&1; then
+        echo "✗ Cierra Local AI Manager antes de desinstalar."; exit 1
+    fi
+    # Las ayudas en Python (puente de Blender, atajos) van con el Python del sistema:
+    # el entorno virtual desaparece por el camino.
+    local UN=(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1])
+import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
+    [[ -f "$SRC/nm_uninstall.py" ]] || UN=(false)
+
+    local program=("$APP_DIR" "$VENV" "$BASE/local_ai_bridge.zip" "$LOG"
+                   "$BASE/_blender_task.py" "$BASE/run" "$LAUNCHER" "$DESKTOP" "$OLD_DESKTOP")
+    [[ -n "${XDG_RUNTIME_DIR:-}" ]] && program+=("$XDG_RUNTIME_DIR/local-ai-manager")
+    # el nombre de antes, solo si es la redirección que deja el instalador
+    if [[ -f "$OLD_LAUNCHER" ]] && grep -F "local-ai-manager" "$OLD_LAUNCHER" >/dev/null; then
+        program+=("$OLD_LAUNCHER")
+    fi
+    echo
+    echo "Se quita el programa ($(size_of "${program[@]}")):"
+    echo "  la app y su entorno virtual ($BASE/app, venv), el lanzador"
+    echo "  $LAUNCHER y la entrada del menú."
+    echo "Después te pregunto por el motor, tus datos y los modelos."
+    ask "¿Seguir?" || { echo "No se ha quitado nada."; exit 0; }
+
+    local MODELS
+    MODELS="$("${UN[@]}" models-dir 2>/dev/null || echo "$HOME/models")"
+
+    echo
+    echo "→ Puente de Blender (Local AI Bridge)…"
+    local out rc=0
+    out="$("${UN[@]}" bridge-list 2>&1)" || rc=$?
+    [[ -n "$out" ]] && echo "$out"
+    if [[ $rc -eq 0 ]]; then
+        echo "  Si una de esas carpetas está sincronizada (MEGA…), desaparece también en tus otros equipos."
+        if ask "¿Quitar el puente de Blender?"; then
+            while pgrep -x blender >/dev/null 2>&1; do
+                local ans
+                read -r -p "  Blender está abierto. Ciérralo y pulsa Intro (o escribe «saltar»): " ans || ans=saltar
+                [[ "$ans" == "saltar" ]] && break
+            done
+            pgrep -x blender >/dev/null 2>&1 || "${UN[@]}" bridge-remove || true
+        fi
+    else
+        echo "  ✓ No está instalado"
+    fi
+
+    echo "→ Atajos de teclado de Cinnamon…"
+    rc=0
+    out="$("${UN[@]}" shortcuts-list 2>&1)" || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        echo "$out"
+        if ask "¿Quitar estos atajos?"; then "${UN[@]}" shortcuts-remove || true; fi
+    else
+        echo "  ✓ Ninguno lanza la app"
+    fi
+
+    echo "→ Quitando el programa…"
+    remove "${program[@]}"
+
+    local engine=("$BASE/llama.cpp" "$BASE/downloads")
+    local s
+    s="$(size_of "${engine[@]}")"
+    if [[ -n "$s" ]]; then
+        echo "→ Motor llama.cpp descargado ($s; se puede volver a descargar)"
+        if ask "¿Quitarlo?"; then remove "${engine[@]}"; fi
+    fi
+
+    local undo=("$BASE/undo.json" "$BASE/backups")
+    s="$(size_of "${undo[@]}")"
+    if [[ -n "$s" ]]; then
+        echo "→ Historial de deshacer y copias de los archivos que editó el asistente ($s)"
+        if ask_no "¿Quitarlos?"; then remove "${undo[@]}"; fi
+    fi
+
+    s="$(size_of "$BASE/blender_checkpoints")"
+    if [[ -n "$s" ]]; then
+        echo "→ Puntos de restauración de Blender, copias de tus .blend ($s)"
+        if ask_no "¿Quitarlos?"; then remove "$BASE/blender_checkpoints"; fi
+    fi
+
+    if [[ -d "$CONFIG_DIR" ]]; then
+        echo "→ Configuración: perfiles, carpetas, tu contexto.md y la clave del puente"
+        echo "  ($CONFIG_DIR). Si la dejas, una instalación nueva la recupera."
+        if ask_no "¿Quitarla?"; then remove "$CONFIG_DIR"; fi
+    fi
+
+    s="$(size_of "$MODELS")"
+    if [[ -n "$s" ]]; then
+        echo "→ Modelos en $MODELS ($s), también los de voz."
+        echo "  Ojo: se borra la carpeta entera, aunque otros programas usen esos modelos."
+        local real
+        real="$(realpath -m -- "$MODELS")"
+        if [[ "$real" == "/" || "$real" == "$(realpath -m -- "$HOME")" ]]; then
+            echo "  ✗ La carpeta de modelos es tu carpeta personal: no la borro."
+        elif ask_no "¿Borrar la carpeta de modelos?"; then
+            remove "$MODELS"
+        fi
+    fi
+
+    rmdir "$BASE" 2>/dev/null || true
+    echo
+    echo "✓ Local AI Manager desinstalado."
+    local left=()
+    for p in "$BASE" "$CONFIG_DIR" "$MODELS"; do [[ -e "$p" ]] && left+=("$p"); done
+    if [[ ${#left[@]} -gt 0 ]]; then
+        echo "  Se queda en tu equipo (bórralo a mano si no lo quieres):"
+        for p in "${left[@]}"; do echo "    $p"; done
+    fi
+    echo "  Paquetes de sistema que pudo instalar (no se tocan): libxcb-cursor0, wmctrl,"
+    echo "  playerctl, bubblewrap, python3-venv."
+}
+
+case "${1:-}" in
+    --uninstall) uninstall; exit 0 ;;
+    "") ;;
+    *) echo "Uso: bash install.sh            instala o actualiza"
+       echo "     bash install.sh --uninstall  desinstala"
+       exit 2 ;;
+esac
+
+if [[ "$SRC" == "$APP_DIR" ]]; then
+    echo "✗ Este es el install.sh de la app instalada: solo sirve para --uninstall."
+    echo "  Para instalar o actualizar, usa el install.sh del zip."
+    exit 1
+fi
+
+echo "Local AI Manager $(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
 if [ -d "$HOME/.local/share/nemotron-manager" ] || [ -d "$HOME/.config/nemotron-manager" ]; then
     if pgrep -f "nemotron_manager.py" >/dev/null 2>&1; then
         echo "✗ Cierra Nemotron Manager antes de instalar (se van a mover sus carpetas)."; exit 1
@@ -122,6 +278,7 @@ cp -r "$SRC"/blender_docs "$APP_DIR"/
 find "$APP_DIR"/blender_docs -name "__pycache__" -type d -prune -exec rm -rf {} +
 cp "$SRC"/LICENSE "$SRC"/NOTICE.md "$APP_DIR"/ 2>/dev/null || true
 cp "$SRC"/VERSION "$APP_DIR"/ 2>/dev/null || echo "dev" > "$APP_DIR"/VERSION
+cp "$SRC"/install.sh "$APP_DIR"/                  # para desinstalar sin el zip
 
 echo "→ Creando el lanzador $LAUNCHER"
 mkdir -p "$(dirname "$LAUNCHER")"
@@ -165,6 +322,7 @@ fi
 echo "✓ Listo. Ábrelo desde el menú (Local AI Manager) o con:"
 echo "  $LAUNCHER"
 echo "  Atajo de voz para Cinnamon:  $LAUNCHER --talk"
+echo "  Para desinstalar:            $LAUNCHER --uninstall"
 if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     echo "  (~/.local/bin no está en tu PATH en esta sesión; usa la ruta completa o reinicia sesión.)"
 fi

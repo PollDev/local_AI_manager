@@ -209,6 +209,7 @@ nm_filetools.py       Herramientas de archivos, validación, aplicar plan, papel
 nm_images.py          Análisis de color de imágenes (temperatura, colores predominantes)
 nm_vision.py          Visión: peticiones por imagen a llama-server, etiquetas forzadas, caché
 nm_blender.py         Blender: clave del puente, cliente, buscar/abrir Blender, instalar extensión
+nm_uninstall.py       Ayudas del desinstalador: puente de Blender y atajos de Cinnamon. Sin Qt.
 nm_policy.py          Política «solo bpy» (análisis de scripts para el modo autónomo y avisos)
 nm_sandbox.py         Blender aislado con bubblewrap (orden, comprobación, ayuda de AppArmor)
 blender_bridge/       Extensión de Blender «Local AI Bridge» (manifest + __init__.py)
@@ -284,6 +285,26 @@ Después, la primera vez que se abre la app:
 2. **Descargas → Modelos** → descargar el modelo recomendado (o uno de Qwen, ver [Hardware y modelos](#hardware-y-modelos)).
 3. (Opcional) **Descargas → Voz** → Whisper small y Piper davefx.
 4. **Servidor → ▶ Arrancar**.
+
+### Desinstalar
+
+```bash
+local-ai-manager --uninstall        # o, desde el zip: bash install.sh --uninstall
+```
+
+Con la app cerrada. Quita siempre el programa (app, entorno virtual, lanzador, entrada del menú) y pregunta por lo demás:
+
+| Qué | Por defecto |
+|---|---|
+| Puente de Blender: lo desactiva en tus preferencias (con Blender cerrado) y borra sus copias, también las de un directorio de scripts sincronizado (MEGA), que desaparecen en tus otros equipos | Sí |
+| Atajos de Cinnamon que lanzan la app (`--talk`, `--do`) | Sí |
+| Motor llama.cpp descargado | Sí |
+| Historial de deshacer y copias de los archivos editados | No |
+| Puntos de restauración de Blender | No |
+| Configuración (perfiles, carpetas, `contexto.md`, clave del puente); si se queda, una instalación nueva la recupera | No |
+| Carpeta de modelos entera (también los de voz) | No |
+
+Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, `wmctrl`, `playerctl`, `bubblewrap`, `python3-venv`) no se tocan.
 
 ## Uso
 
@@ -413,7 +434,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 306 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 319 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -442,6 +463,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Versiones: `VERSION` en la app y `--version`; `tools/release.sh` en un repo temporal (zip con `local_AI_manager/` y sin `tools/` ni archivos de git, etiqueta, versión repetida, cambios sin confirmar, falta la sección en `CHANGELOG.md`, `VERSION` no válida).
 - Cambio de nombre: migración de configuración y datos (motor conservado, venv y app fuera, rutas reescritas en `config.json` y `undo.json`, segunda vez sin efecto), no pisa carpetas nuevas, no mueve los datos si se ejecuta desde ellos, puente antiguo `nemotron_bridge` retirado al instalar, nombres nuevos del puente. A mano: instalador en un HOME con una instalación antigua (migración, venv nuevo, redirección `nemotron-manager`, menú antiguo retirado).
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
+- Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
 
 ```bash
 ~/.local/share/local-ai-manager/venv/bin/python -m pip install pytest
@@ -461,7 +483,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.12** (nuevo nombre: Local AI Manager, con migración automática desde Nemotron Manager).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.13** (desinstalador).
 
 ## Desarrollo y versiones
 
@@ -510,7 +532,7 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [ ] Modo «paranoico» con servidor X anidado (Xephyr/xpra) para cerrar el agujero de X11.
 - [ ] Probar el puente de Blender con la interfaz real y añadir consultas que hagan falta (drivers, pesos de un vértice, acciones).
 - [ ] Probar la visión real y ajustar el tamaño de imagen (768 px) según velocidad y acierto.
-- [ ] Desinstalador (`install.sh --uninstall`).
+- [x] Desinstalador (`local-ai-manager --uninstall`).
 - [ ] Órdenes: reproducir una canción concreta (hoy abre la búsqueda; haría falta automatizar el navegador).
 - [ ] Órdenes: abrir carpetas («abre Descargas»), temporizadores y recordatorios.
 - [ ] Palabra de activación local (openWakeWord) para las órdenes sin pulsar nada.

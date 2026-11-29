@@ -2,7 +2,12 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### Sin publicar
+### 1.13
+- **Desinstalador**: `local-ai-manager --uninstall` (o `bash install.sh --uninstall` desde el zip). Quita la app, el entorno virtual, el lanzador (y la redirección `nemotron-manager`) y la entrada del menú, y pregunta por lo demás:
+  - el **puente de Blender**: lo desactiva en tus preferencias (con Blender cerrado) y borra sus copias en tus directorios de scripts, extensiones y scripts de usuario, también las de flatpak y las antiguas `nemotron_bridge`;
+  - los **atajos de Cinnamon** que lanzan la app (`--talk`, `--do`);
+  - el motor llama.cpp (por defecto sí) y, por defecto no, el historial de deshacer con sus copias, los puntos de restauración de Blender, la configuración (con `contexto.md`) y la carpeta de modelos. Nunca borra la carpeta personal aunque sea la de modelos.
+- El instalador copia `install.sh` junto a la app para poder desinstalar sin el zip; ese `install.sh` solo sirve para `--uninstall`. `install.sh` con un argumento desconocido muestra el uso.
 - Configuración de Zed en `.zed/` (ajustes, tareas y depuración), `pyproject.toml` con las reglas de Ruff y basedpyright, y `requirements-dev.txt` para el `.venv` de desarrollo. Nada de esto va en el zip.
 - `tools/release.sh` pasa las pruebas con el `.venv` del repo si existe.
 - Quitados dos imports sin usar (Ruff).
