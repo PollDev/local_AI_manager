@@ -2,6 +2,7 @@
 # Se crea con la tarea de Zed «Preparar entorno de desarrollo» o:
 #   python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 PySide6
+pypdf
 pytest
 numpy                # nm_voice (en la app llega con faster-whisper)
 ruff

@@ -220,6 +220,11 @@ if ! "$PY" -c "import docutils" 2>/dev/null; then
     "$PY" -m pip install --quiet docutils || echo "  ⚠ Sin docutils no funcionará blender_docs."
 fi
 
+echo "→ Comprobando pypdf (leer PDF)…"
+if ! "$PY" -c "import pypdf" 2>/dev/null; then
+    "$PY" -m pip install --quiet pypdf || echo "  ⚠ Sin pypdf el asistente no podrá leer PDF."
+fi
+
 echo "→ Comprobando bubblewrap (para abrir Blender aislado)…"
 if ! command -v bwrap >/dev/null 2>&1; then
     echo "  ⚠ Falta bubblewrap: sin él no se puede aislar Blender (ni usar el modo autónomo)."

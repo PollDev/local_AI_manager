@@ -105,6 +105,8 @@ Tener un asistente de IA propio, privado y local que:
   - `list_dir`: listado con totales exactos y recuento por extensión, aunque la lista se muestre recortada.
   - `search`: búsqueda recursiva que no distingue mayúsculas y trata espacios, `_`, `-` y `.` como equivalentes.
   - `file_info` y `read_file` (archivos de texto; los largos, por partes).
+  - `read_file` con un **PDF**: el texto por páginas (`start_page`/`end_page`), con título, autor y fecha. Dice si el PDF no tiene texto (escaneado), si tiene contraseña o si está dañado. Lo lee **pypdf en un proceso aparte**, con límite de memoria (1,5 GB) y de tiempo (60 s).
+  - `file_metadata`: **metadatos** de un archivo o de una carpeta. Música: etiquetas ID3 de MP3, Vorbis de FLAC/OGG/Opus e iTunes de M4A (título, artista, álbum, artista del álbum, pista, disco, año, género). Documentos: título, autor, tema, fecha y páginas de PDF, Office (docx/xlsx/pptx), LibreOffice (odt/ods/odp) y EPUB. En una carpeta, totales por artista, álbum, autor y año.
   - `file_dates`: **fecha real de fotos y vídeos**, leída del propio archivo: EXIF de JPEG, TIFF, RAW (DNG, CR2, NEF, ARW…), PNG, WebP y HEIC/AVIF, y la cabecera de MP4/MOV/3GP. Totales por año y por origen, rango de fechas y los archivos que no la llevan.
   - `find_duplicates`: **duplicados por contenido** (SHA-256, da igual el nombre), con totales exactos, espacio repetido y qué copia se quedaría. Primero compara tamaños y el principio y el final de cada archivo, así que solo calcula el hash completo de los candidatos. Los enlaces duros no cuentan como copias.
   - `analyze_image` y `classify_images`: **colores de las imágenes** (png, jpg, webp, gif, bmp, tiff, tga). Temperatura (*cálida*, *fría*, *mixta* o *neutra* para blanco y negro y grises), reparto cálido/frío/neutro en %, colores predominantes con nombre, color medio y luminosidad. Lo calcula la app en local con `QImage`; el modelo no ve la imagen, así que no sabe qué aparece en ella (objetos, personas, texto), solo sus colores.
@@ -119,6 +121,7 @@ Tener un asistente de IA propio, privado y local que:
   - `propose_rename`, `propose_move`, `propose_mkdir` y `propose_trash`.
   - `propose_rename_pattern` y `propose_move_pattern` para operaciones en lote; `propose_move_files` para mover una lista concreta.
   - `propose_rename_by_date` (p. ej. `2024-05-03_14-22-10.jpg`; formato configurable y opción de conservar el nombre; misma fecha → `_2`, `_3`) y `propose_sort_by_date` (carpetas por año, mes o año/mes) con la fecha real. La fecha de modificación (a menudo la de la descarga o la copia) solo se usa si se pide; los archivos sin fecha propia se quedan como están.
+  - `propose_rename_by_metadata` (`{artist} - {title}`, `{track:02} {title}`, `{year} - {author} - {title}`…) y `propose_sort_by_metadata` (`{artist}/{album}`, `{albumartist}/{year} - {album}`, `{author}`…). Los archivos a los que les falta un campo se quedan como están; un «/» dentro de un valor pasa a «-».
   - `propose_trash_duplicates`: manda a la papelera las copias y deja **una de cada grupo**: la que no parece una copia por el nombre («(1)», «copia», «copy»), la más antigua, la más nueva o la de la carpeta que digas. En el plan se ve qué copia se queda y, justo antes de aplicar, se comprueba que sigue ahí, que no va también a la papelera y que nada ha cambiado desde que se compararon.
   - `propose_sort_images_by_color`: reparte las imágenes de una carpeta en subcarpetas *Cálidas*, *Frías*, *Mixtas* y *Neutras* (los nombres se pueden cambiar) y crea las que falten.
   - `propose_edit` (sustituir un fragmento exacto), `propose_replace_lines` (sustituir un rango de líneas) y `propose_create_file`.
@@ -213,6 +216,8 @@ nm_filetools.py       Herramientas de archivos, validación, aplicar plan, papel
 nm_images.py          Análisis de color de imágenes (temperatura, colores predominantes)
 nm_metadata.py        Fecha real de fotos (EXIF) y vídeos (mvhd), sin dependencias. Sin Qt.
 nm_duplicates.py      Duplicados por contenido y qué copia se queda. Sin Qt.
+nm_pdf.py             PDF con pypdf en un proceso aparte (texto por páginas, metadatos). Sin Qt.
+nm_tags.py            Etiquetas de música y metadatos de documentos, sin dependencias. Sin Qt.
 nm_vision.py          Visión: peticiones por imagen a llama-server, etiquetas forzadas, caché
 nm_blender.py         Blender: clave del puente, cliente, buscar/abrir Blender, instalar extensión
 nm_uninstall.py       Ayudas del desinstalador: puente de Blender y atajos de Cinnamon. Sin Qt.
@@ -274,7 +279,7 @@ bash install.sh
 ```
 
 El instalador:
-0. (Además de lo de abajo, instala `docutils` en el entorno virtual para el buscador de la documentación de Blender.)
+0. (Además de lo de abajo, instala en el entorno virtual `docutils`, para el buscador de la documentación de Blender, y `pypdf`, para leer PDF.)
 1. Comprueba que esté el módulo `venv` de Python y, si falta, ofrece instalar `python3-venv` con `sudo apt`.
 2. Crea un **entorno virtual propio** en `~/.local/share/local-ai-manager/venv/`. No toca el Python del sistema (ya no usa `--break-system-packages`).
 3. Instala PySide6 en el entorno virtual.
@@ -314,7 +319,7 @@ Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, 
 
 ## Uso
 
-- **Pedir tareas**, por ejemplo: *"ordena las fotos de Imágenes en carpetas por año y mes"* (con la fecha de la foto, no la de descarga), *"renombra las fotos del móvil por fecha"*, *"busca duplicados en Descargas y manda las copias a la papelera"*, *"¿cuántos .py hay en Descargas?"*, *"añade un docstring a la función X de rig.py"* , *"clasifica los png de Imágenes entre cálidos y fríos y sepáralos en carpetas"* o, con visión, *"ordena las fotos de Imágenes en carpetas por tipo de animal"*. Con Blender: *"¿qué huesos del rig no deforman y no tienen custom shape?"*, *"pon rotación XYZ a todos los huesos de los dedos"* o *"ejecuta mi operador de reset de pose"*.
+- **Pedir tareas**, por ejemplo: *"ordena las fotos de Imágenes en carpetas por año y mes"* (con la fecha de la foto, no la de descarga), *"renombra las fotos del móvil por fecha"*, *"busca duplicados en Descargas y manda las copias a la papelera"*, *"resúmeme el PDF de la factura"*, *"ordena la música en carpetas por artista y álbum"*, *"renombra las canciones como «pista - título»"*, *"¿cuántos .py hay en Descargas?"*, *"añade un docstring a la función X de rig.py"* , *"clasifica los png de Imágenes entre cálidos y fríos y sepáralos en carpetas"* o, con visión, *"ordena las fotos de Imágenes en carpetas por tipo de animal"*. Con Blender: *"¿qué huesos del rig no deforman y no tienen custom shape?"*, *"pon rotación XYZ a todos los huesos de los dedos"* o *"ejecuta mi operador de reset de pose"*.
 - **Revisar el plan**: desmarcar lo que no se quiera, ver los *diffs* con doble clic y pulsar **Aplicar**.
 - **Deshacer** la última tanda si algo no ha quedado bien.
 - **Voz**: mantener pulsado 🎤 mientras se habla, o usar el atajo global.
@@ -374,6 +379,7 @@ Argumentos con los que se lanza `llama-server`:
 - **Sin el registro de Ollama como fuente**: sus capas son GGUF, pero Ollama empaqueta los modelos nuevos para su propio motor y no siempre cargan en llama.cpp.
 - **«Args extra» manda sobre el muestreo**: si pones `--temp`, `--top-p`, `--top-k`, `--min-p` o `--presence-penalty`, ese parámetro deja de enviarse en la petición (que tiene prioridad sobre el servidor) y se usa el tuyo.
 - **Color calculado, no «visto»**: la temperatura de color de una imagen se calcula en la app (cada píxel aporta cos(tono − 30°), ponderado por saturación × brillo para que grises y sombras no cuenten). Es rápido, determinista y no necesita un modelo de visión ni VRAM extra.
+- **PDF en un proceso aparte**: un PDF descargado puede estar mal formado a propósito para colgar el lector o agotar la memoria. pypdf lo abre en otro proceso con límites, y al asistente solo le llega el texto, marcado como datos.
 - **Visión fuera de la conversación**: el agente no recibe las imágenes, sino el resultado de una petición aparte por imagen. Cabe cualquier número de imágenes en el contexto, un modelo pequeño elige mejor entre etiquetas cerradas que describiendo, y el texto que aparezca en una imagen no puede dar órdenes al agente.
 - **Comparación con el servidor MCP de Blender Lab**: su add-on ejecuta cualquier código que reciba por el socket, sin clave, y sus herramientas son fragmentos de código que manda el servidor MCP. Aquí las consultas están dentro del puente, el socket exige clave y el código del modelo solo se ejecuta tras aprobarlo. Del add-on oficial (GPL-3.0-or-later, como este) se han adaptado el filtro de operadores y `sys.exit`, la salida duplicada a la consola, el temporizador adaptativo y la orden de terminal para el modo en segundo plano. Los dos add-ons pueden convivir (puertos distintos).
 - **Blender: mirar sí, cambiar solo con permiso**: un script de Blender puede hacer cualquier cosa en el PC, no solo en la escena. Por eso el modelo solo ejecuta libremente consultas cuyo código está en la extensión, y todo script u operador pasa por el plan. En la extensión hay un interruptor para desactivar la ejecución del todo.
@@ -440,7 +446,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 337 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 351 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -471,6 +477,8 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
 - Fechas: EXIF en JPEG (los dos órdenes de bytes), TIFF, DNG, PNG, WebP y HEIC; DateTime si falta DateTimeOriginal; fechas vacías, a cero o imposibles; archivos rotos o truncados; vídeos MP4/MOV (`mvhd` v0 y v1, `moov` al final, `mdat` de 64 bits, fecha a cero); fecha de modificación solo con `use_mtime`. Comprobado también con archivos de Pillow y ffmpeg. `file_dates`, renombrar (misma fecha, ya renombrados, segunda pasada sin cambios, conservar el nombre, formatos no válidos) y ordenar (año/mes, carpetas que ya existen o que son archivos, recursivo sin cambios) y aplicar.
 - Duplicados: por contenido y no por nombre, mismo principio y final pero distinto en medio, archivos vacíos, enlaces duros y simbólicos, ocultos, `min_size`, no recursivo; elección de la copia (nombres de copia, más antigua, más nueva, primera, `keep_folder`); proponer y aplicar; no se aplica si la copia que se queda cambia, desaparece o va también a la papelera; archivos que ya tienen cambios en el plan; Detener y avance; herramientas solo en la pestaña de archivos.
+- PDF (con pypdf, en un proceso aparte): texto y metadatos, rango de páginas, PDF largo por partes, escaneado, con contraseña, dañado, límite de tiempo y sin pypdf; los archivos de texto siguen igual. Comprobado también con PDF reales de 23 a 40 páginas.
+- Metadatos: ID3 v2.2, v2.3 (UTF-16), v2.4 (UTF-8) y v1, géneros numéricos, cabecera rota; FLAC, OGG (comentario repartido en varios segmentos), Opus y M4A; docx, odt y epub, zip roto, XML roto y demasiado grande. Comprobado también con archivos de ffmpeg y python-docx. `file_metadata` de una carpeta y de un archivo, renombrar con plantilla (formato de pista, «/» en un valor, segunda pasada sin cambios, plantillas no válidas, campos que faltan) y ordenar (artista/álbum, autor, recursivo sin cambios, «..» en un valor).
 - Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
 
 ```bash
@@ -487,12 +495,13 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 - Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
 - Toda la parte de voz: grabación, reproducción, Whisper y Piper con modelos reales, latencia, atajo `--talk` en Cinnamon.
+- **PDF reales tuyos**: facturas, manuales y escaneados (no hay OCR: un escaneado sale sin texto), y lo que tarda uno de cientos de páginas.
 - **Fechas con tus fotos reales**: HEIC del móvil (el EXIF se busca en los primeros 2 MB), RAW de tu cámara, vídeos del móvil (algunas cámaras guardan la hora local en vez de UTC y saldrían desplazados) y la velocidad de `find_duplicates` en una carpeta grande.
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.14** (fechas de fotos y vídeos, duplicados).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.15** (leer PDF, metadatos de música y documentos).
 
 ## Desarrollo y versiones
 
@@ -513,7 +522,7 @@ El proyecto es un repositorio git (rama `main`), con una etiqueta `vX.Y.Z` por v
 El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalación):
 
 1. `git clone https://github.com/PollDev/local_AI_manager.git` y abrir la carpeta en Zed (`zed local_AI_manager`).
-2. **Tarea «Preparar entorno de desarrollo (.venv)»** (`task: spawn`, Alt+Shift+T): crea `.venv/` en el repo con `requirements-dev.txt` (PySide6, pytest, numpy, Ruff y los *stubs* de `bpy` para autocompletar `blender_bridge/`). Zed detecta `.venv` solo; si no, elígelo en el selector de entorno de la barra de estado.
+2. **Tarea «Preparar entorno de desarrollo (.venv)»** (`task: spawn`, Alt+Shift+T): crea `.venv/` en el repo con `requirements-dev.txt` (PySide6, pypdf, pytest, numpy, Ruff y los *stubs* de `bpy` para autocompletar `blender_bridge/`). Zed detecta `.venv` solo; si no, elígelo en el selector de entorno de la barra de estado.
 3. Lenguaje: los servidores que trae Zed, **basedpyright** (navegación, autocompletado y errores) y **Ruff** (avisos). Sus reglas están en `pyproject.toml`:
    - basedpyright en modo `off` con solo los avisos que señalan fallos reales (variables sin definir, imports que no existen, posibles variables sin asignar…). Con `basic` salen unos 400 falsos positivos por los nombres cortos de PySide6 (`QMessageBox.Yes`) y las uniones de tipos de `bpy`.
    - Ruff solo con errores reales (`F`, `E9`…), sin reglas de estilo.
@@ -536,7 +545,9 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [ ] Verificar ModelScope real y, si hace falta, ajustar el formato de su API.
 - [ ] Firmas: comprobar los GGUF con la firma del creador cuando la publique (hoy solo SHA-256).
 - [x] Más herramientas: renombrado y orden por fecha EXIF o del vídeo, duplicados por hash.
-- [ ] Más metadatos: etiquetas ID3 de la música, título y autor de PDF y documentos.
+- [x] Más metadatos: etiquetas de la música, título y autor de PDF y documentos.
+- [x] Leer el texto de los PDF.
+- [ ] Leer el texto de documentos de Office, LibreOffice y EPUB, y OCR de PDF escaneados con el modelo de visión.
 - [x] Clasificar imágenes por color (cálidas / frías).
 - [x] Visión con modelo local (`mmproj`): describir y clasificar imágenes por contenido.
 - [ ] Modo «paranoico» con servidor X anidado (Xephyr/xpra) para cerrar el agujero de X11.
