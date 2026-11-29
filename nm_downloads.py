@@ -1,8 +1,8 @@
 """
-Descargas de Nemotron Manager: motor llama.cpp (binarios oficiales) y modelos GGUF.
+Descargas de Local AI Manager: motor llama.cpp (binarios oficiales) y modelos GGUF.
 
 - Motor: última release de ggml-org/llama.cpp en GitHub, variante CUDA 12/13,
-  Vulkan o CPU. Se instala en ~/.local/share/nemotron-manager/llama.cpp/.
+  Vulkan o CPU. Se instala en ~/.local/share/local-ai-manager/llama.cpp/.
 - Modelos: repos GGUF de Hugging Face o ModelScope, enlaces directos o archivos
   locales, guardados en la carpeta de modelos. Se muestra siempre la procedencia
   (oficial / llama.cpp / comunidad), ver nm_sources.

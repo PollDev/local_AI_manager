@@ -1,14 +1,16 @@
-"""Configuración, rutas y utilidades compartidas de Nemotron Manager."""
+"""Configuración, rutas y utilidades compartidas de Local AI Manager."""
 import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
-APP_ID = "nemotron-manager"
+APP_ID = "local-ai-manager"
 
 
 def read_version() -> str:
@@ -25,13 +27,72 @@ DATA_DIR = Path.home() / ".local" / "share" / APP_ID
 ENGINE_DIR = DATA_DIR / "llama.cpp"      # binarios de llama.cpp descargados
 DL_DIR = DATA_DIR / "downloads"          # archivos temporales de descarga
 
-USER_AGENT = f"nemotron-manager/{APP_VERSION}".encode()
+USER_AGENT = f"local-ai-manager/{APP_VERSION}".encode()
+
+# Hasta la 1.11 la app se llamaba Nemotron Manager (carpetas «nemotron-manager»).
+LEGACY_ID = "nemotron-manager"
+LEGACY_CONFIG_DIR = Path.home() / ".config" / LEGACY_ID
+LEGACY_DATA_DIR = Path.home() / ".local" / "share" / LEGACY_ID
+
+
+def _inside(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _rewrite_paths(f: Path, pairs: list[tuple[str, str]]) -> bool:
+    """Cambia las rutas antiguas por las nuevas dentro de un archivo de texto."""
+    try:
+        text = f.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    new = text
+    for old, cur in pairs:
+        new = new.replace(old, cur)
+    if new != text:
+        f.write_text(new, encoding="utf-8")
+        return True
+    return False
+
+
+def migrate_legacy(drop: tuple[str, ...] = (), legacy_config: Path | None = None,
+                   legacy_data: Path | None = None) -> list[str]:
+    """Pasa la configuración y los datos de Nemotron Manager a las carpetas nuevas.
+
+    Solo si la carpeta nueva aún no existe (nunca mezcla ni pisa nada). `drop`: subcarpetas
+    de los datos que no se conservan (el instalador quita «venv» y «app», que rehace).
+    Los datos no se mueven si este mismo Python vive dentro de ellos (lanzador antiguo).
+    Devuelve una línea por cada cosa hecha."""
+    old_cfg = legacy_config or LEGACY_CONFIG_DIR
+    old_data = legacy_data or LEGACY_DATA_DIR
+    new_cfg, new_data = CONFIG_PATH.parent, DATA_DIR
+    done = []
+    if old_cfg.is_dir() and not new_cfg.exists():
+        new_cfg.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old_cfg), str(new_cfg))
+        done.append(f"Configuración: {old_cfg} → {new_cfg}")
+    if old_data.is_dir() and not new_data.exists() and not _inside(Path(sys.prefix), old_data):
+        new_data.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old_data), str(new_data))
+        done.append(f"Datos (motor, deshacer, copias, restauración): {old_data} → {new_data}")
+        for name in drop:
+            shutil.rmtree(new_data / name, ignore_errors=True)
+    pairs = [(str(old_data), str(new_data)), (str(old_cfg), str(new_cfg)),
+             ("~/.local/share/" + LEGACY_ID, "~/.local/share/" + APP_ID),
+             ("~/.config/" + LEGACY_ID, "~/.config/" + APP_ID)]
+    for f in (CONFIG_PATH, new_data / "undo.json"):
+        if f.exists() and _rewrite_paths(f, pairs):
+            done.append(f"Rutas actualizadas en {f.name}")
+    return done
 
 CONTEXT_PATH = CONFIG_PATH.parent / "contexto.md"   # contexto personal para el asistente
 MAX_CONTEXT_CHARS = 6000
 
 CONTEXT_TEMPLATE = """<!--
-  Contexto personal para el asistente de Nemotron Manager.
+  Contexto personal para el asistente de Local AI Manager.
   Se añade a sus instrucciones en cada mensaje (no hace falta reiniciar nada).
   Los comentarios como este se ignoran. Sé breve: todo esto ocupa contexto del modelo.
 -->

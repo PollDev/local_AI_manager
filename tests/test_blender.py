@@ -1,4 +1,4 @@
-"""Blender (lado de Nemotron Manager): clave, cliente, herramientas, plan y extensión.
+"""Blender (lado de Local AI Manager): clave, cliente, herramientas, plan y extensión.
 El puente se simula con un servidor que habla el mismo protocolo."""
 import json
 import os
@@ -16,7 +16,7 @@ from nm_filetools import BLENDER_TOOLS, FileTools, apply_plan, precheck_plan
 @pytest.fixture
 def bridge_cfg(tmp_path, monkeypatch):
     monkeypatch.setattr(nm_blender, "BRIDGE_CONFIG", tmp_path / "cfg" / "blender_bridge.json")
-    monkeypatch.setattr(nm_blender, "EXTENSION_ZIP", tmp_path / "data" / "nemotron_bridge.zip")
+    monkeypatch.setattr(nm_blender, "EXTENSION_ZIP", tmp_path / "data" / "local_ai_bridge.zip")
     return tmp_path
 
 
@@ -186,7 +186,7 @@ def test_extension_y_busqueda(bridge_cfg, tmp_path, monkeypatch):
     with zipfile.ZipFile(zp) as z:
         assert sorted(z.namelist()) == ["__init__.py", "blender_manifest.toml"]
         manifest = z.read("blender_manifest.toml").decode()
-    assert 'id = "nemotron_bridge"' in manifest and "network" in manifest
+    assert 'id = "local_ai_bridge"' in manifest and "network" in manifest
 
     fake = tmp_path / "blender"
     fake.write_text("#!/bin/sh\nexit 0\n")
@@ -229,13 +229,13 @@ def test_instalar_en_directorio_de_scripts(bridge_cfg, tmp_path, monkeypatch):
     targets = nm_blender.install_targets(info)
     assert [t["kind"] for t in targets] == ["addon", "extension", "addon"]
     assert targets[0] == {"kind": "addon", "name": "PREFS",
-                          "dir": str(tmp_path / "MEGA/scripts/addons/nemotron_bridge")}
+                          "dir": str(tmp_path / "MEGA/scripts/addons/local_ai_bridge")}
     # una copia antigua como extensión: se quita al instalar en los scripts
-    old = tmp_path / "cfg/ext/user_default/nemotron_bridge"
+    old = tmp_path / "cfg/ext/user_default/local_ai_bridge"
     old.mkdir(parents=True)
     (old / "__init__.py").write_text("# viejo")
     summary = nm_blender.install_bridge(cmd, info, targets[0])
-    init = tmp_path / "MEGA/scripts/addons/nemotron_bridge/__init__.py"
+    init = tmp_path / "MEGA/scripts/addons/local_ai_bridge/__init__.py"
     src = init.read_text()
     assert src.startswith("bl_info = {\n") and "def register():" in src
     import ast
@@ -243,7 +243,7 @@ def test_instalar_en_directorio_de_scripts(bridge_cfg, tmp_path, monkeypatch):
     assert not old.exists()
     assert "Instalado en" in summary and "5.2.5" in summary and "copias antiguas" in summary
     calls = log.read_text().splitlines()
-    assert calls[-1].endswith("-- nemotron_bridge")
+    assert calls[-1].endswith("-- local_ai_bridge")
     assert not any("--command" in c for c in calls)
     assert nm_blender.BRIDGE_CONFIG.exists()
 
@@ -252,12 +252,12 @@ def test_instalar_como_extension(bridge_cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(nm_blender, "DATA_DIR", tmp_path / "data")
     cmd, log = _fake_blender(tmp_path)
     info = nm_blender.blender_info(cmd)
-    legacy = tmp_path / "MEGA/scripts/addons/nemotron_bridge"
+    legacy = tmp_path / "MEGA/scripts/addons/local_ai_bridge"
     nm_blender.copy_addon(legacy)
     nm_blender.install_bridge(cmd, info, nm_blender.install_targets(info)[1])
     calls = log.read_text().splitlines()
     assert any(c.startswith("--command extension install-file -r user_default -e ") for c in calls)
-    assert calls[-1].endswith("-- bl_ext.user_default.nemotron_bridge")
+    assert calls[-1].endswith("-- bl_ext.user_default.local_ai_bridge")
     assert not legacy.exists()
 
 
@@ -294,7 +294,7 @@ def test_consultar_blend_en_segundo_plano(sandbox, bridge, tmp_path):
     fake.write_text(f"""#!/bin/sh
 echo "$@" > {log}
 case "$*" in
-  *roto.blend*) echo 'Error: Command "nemotron_bridge" not found' ; exit 1 ;;
+  *roto.blend*) echo 'Error: Command "local_ai_bridge" not found' ; exit 1 ;;
   *) echo 'NMJSON:{{"ok": true, "result": {{"datablocks": {{"armatures": 2}}}}}}' ;;
 esac
 """)
@@ -307,7 +307,7 @@ esac
                                          "name": "RIG", "filter": "hand"})
     assert r["datablocks"] == {"armatures": 2} and r["path"] == str(sandbox / "rig.blend")
     assert log.read_text().split()[:5] == ["-b", str(sandbox / "rig.blend"), "--command",
-                                           "nemotron_bridge", "armature"]
+                                           "local_ai_bridge", "armature"]
     assert json.loads(log.read_text().split(" ", 5)[5]) == {"name": "RIG", "filter": "hand"}
     assert "Instalar en Blender" in ft.call("blender_inspect_file",
                                             {"path": str(sandbox / "roto.blend")})["error"]
@@ -359,10 +359,10 @@ def test_si_en_el_chat_aplica_y_el_fallo_vuelve_al_modelo(qapp, sandbox, bridge,
     cfg_path.parent.mkdir()
     cfg_path.write_text(json.dumps({"models_dir": str(tmp_path)}))
     monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
-    import nemotron_manager
-    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
+    import local_ai_manager
+    monkeypatch.setattr(local_ai_manager.MainWindow, "_poll_vram", lambda self: None)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
-    w = nemotron_manager.MainWindow()
+    w = local_ai_manager.MainWindow()
     try:
         tab = w.blender_assistant
         tab.tools.blender = client
@@ -452,11 +452,11 @@ def test_dialogo_de_aplicar_avisa_y_casillas(qapp, sandbox, bridge, tmp_path, mo
     cfg_path.parent.mkdir()
     cfg_path.write_text(json.dumps({"models_dir": str(tmp_path)}))
     monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
-    import nemotron_manager
-    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
+    import local_ai_manager
+    monkeypatch.setattr(local_ai_manager.MainWindow, "_poll_vram", lambda self: None)
     asked = []
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
-    w = nemotron_manager.MainWindow()
+    w = local_ai_manager.MainWindow()
     try:
         tab = w.blender_assistant
         assert tab.sandbox_chk.isChecked() and not tab.auto_chk.isChecked()   # por defecto
@@ -528,9 +528,9 @@ def test_aviso_de_plan_inventado(qapp, tmp_path, monkeypatch):
     cfg_path.parent.mkdir()
     cfg_path.write_text(json.dumps({"models_dir": str(tmp_path)}))
     monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
-    import nemotron_manager
-    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
-    w = nemotron_manager.MainWindow()
+    import local_ai_manager
+    monkeypatch.setattr(local_ai_manager.MainWindow, "_poll_vram", lambda self: None)
+    w = local_ai_manager.MainWindow()
     try:
         tab = w.assistant
         tab._plan_before = set()
@@ -551,9 +551,9 @@ def _window(tmp_path, monkeypatch, extra=None):
     cfg_path.parent.mkdir(exist_ok=True)
     cfg_path.write_text(json.dumps({"models_dir": str(tmp_path), **(extra or {})}))
     monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
-    import nemotron_manager
-    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
-    return nemotron_manager.MainWindow(), cfg_path
+    import local_ai_manager
+    monkeypatch.setattr(local_ai_manager.MainWindow, "_poll_vram", lambda self: None)
+    return local_ai_manager.MainWindow(), cfg_path
 
 
 def _close(w):

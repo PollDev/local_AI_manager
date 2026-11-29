@@ -1,9 +1,9 @@
 """
-Blender: cliente del puente (extensión Nemotron Bridge), buscar / abrir Blender e
+Blender: cliente del puente (extensión Local AI Bridge), buscar / abrir Blender e
 instalar la extensión. Sin Qt.
 
 La clave del puente se genera aquí y se guarda en
-~/.config/nemotron-manager/blender_bridge.json (permisos 600); la extensión la lee al
+~/.config/local-ai-manager/blender_bridge.json (permisos 600); la extensión la lee al
 arrancar. Solo se conecta a 127.0.0.1.
 """
 import glob
@@ -21,7 +21,7 @@ from nm_common import CONFIG_PATH, DATA_DIR
 
 BRIDGE_CONFIG = CONFIG_PATH.parent / "blender_bridge.json"
 BRIDGE_SRC = Path(__file__).resolve().parent / "blender_bridge"
-EXTENSION_ZIP = DATA_DIR / "nemotron_bridge.zip"
+EXTENSION_ZIP = DATA_DIR / "local_ai_bridge.zip"
 DEFAULT_PORT = 27560
 QUERY_TIMEOUT = 30
 RUN_TIMEOUT = 600
@@ -92,7 +92,7 @@ class BlenderClient:
                 raise BlenderError("Blender no ha terminado a tiempo (¿sigue ejecutando?).") from None
             raise BlenderOffline(
                 "Blender no está abierto o el puente no está conectado: pulsa «Abrir Blender» "
-                "en el asistente, o «Conectar» en la pestaña Nemotron de la vista 3D.") from None
+                "en el asistente, o «Conectar» en la pestaña Local AI de la vista 3D.") from None
         try:
             res = json.loads(buf.split(b"\n", 1)[0])
         except ValueError:
@@ -148,15 +148,17 @@ def build_extension_zip(dest: Path | None = None) -> Path:
     return dest
 
 
-ADDON_NAME = "nemotron_bridge"
+ADDON_NAME = "local_ai_bridge"
+LEGACY_ADDON_NAMES = ("nemotron_bridge",)      # el puente se llamaba así hasta la 1.11
+BRIDGE_NAMES = (ADDON_NAME, *LEGACY_ADDON_NAMES)
 EXT_MODULE = "bl_ext.user_default." + ADDON_NAME
 BL_INFO = """bl_info = {
-    "name": "Nemotron Bridge",
+    "name": "Local AI Bridge",
     "author": "Poll",
     "version": (1, 0, 0),
     "blender": (4, 2, 0),
-    "location": "Vista 3D > Barra lateral > Nemotron",
-    "description": "Conecta Blender con el asistente local de Nemotron Manager",
+    "location": "Vista 3D > Barra lateral > Local AI",
+    "description": "Conecta Blender con el asistente de Local AI Manager",
     "category": "System",
 }
 
@@ -165,6 +167,7 @@ BL_INFO = """bl_info = {
 # Se ejecutan DENTRO de Blender (blender -b --python …), con las preferencias del usuario.
 _INFO_SCRIPT = r"""
 import bpy, json
+NAMES = ("local_ai_bridge", "nemotron_bridge")
 p = bpy.context.preferences
 out = {
     "version": bpy.app.version_string,
@@ -174,22 +177,26 @@ out = {
     "user_scripts": bpy.utils.user_resource("SCRIPTS"),
     "user_default": next((r.directory for r in p.extensions.repos
                           if r.module == "user_default"), ""),
-    "enabled": [a.module for a in p.addons if a.module.split(".")[-1] == "nemotron_bridge"],
+    "enabled": [a.module for a in p.addons if a.module.split(".")[-1] in NAMES],
 }
 print("NMJSON:" + json.dumps(out))
 """
 
 _ENABLE_SCRIPT = r"""
 import bpy, addon_utils, json, sys
+NAMES = ("local_ai_bridge", "nemotron_bridge")     # el nombre de antes también se retira
 target = sys.argv[sys.argv.index("--") + 1]
 p = bpy.context.preferences
 res = {"disabled": [], "enabled": False, "error": None}
 try:
     for a in list(p.addons):
-        if a.module.split(".")[-1] == "nemotron_bridge" and a.module != target:
-            bpy.ops.preferences.addon_disable(module=a.module)
+        if a.module.split(".")[-1] in NAMES and a.module != target:
+            try:
+                bpy.ops.preferences.addon_disable(module=a.module)
+            except Exception:
+                p.addons.remove(a)                   # sus archivos ya no están
             res["disabled"].append(a.module)
-    if target == "nemotron_bridge":
+    if target == "local_ai_bridge":
         bpy.utils.refresh_script_paths()
         addon_utils.modules(refresh=True)
     if target not in p.addons:
@@ -240,7 +247,7 @@ def install_targets(info: dict) -> list[dict]:
 
 
 def copy_addon(dest: Path):
-    """Copia el puente como addon clásico (con bl_info) en <scripts>/addons/nemotron_bridge."""
+    """Copia el puente como addon clásico (con bl_info) en <scripts>/addons/local_ai_bridge."""
     dest.mkdir(parents=True, exist_ok=True)
     src = (BRIDGE_SRC / "__init__.py").read_text(encoding="utf-8")
     (dest / "__init__.py").write_text(BL_INFO + src, encoding="utf-8")
@@ -248,8 +255,12 @@ def copy_addon(dest: Path):
 
 
 def _old_copies(info: dict, keep: Path) -> list[Path]:
-    """Otras instalaciones del puente (para que no choquen con la nueva)."""
-    cands = [Path(t["dir"]) for t in install_targets(info)]
+    """Otras instalaciones del puente, también con el nombre de antes (nemotron_bridge),
+    para que no choquen con la nueva."""
+    cands = []
+    for t in install_targets(info):
+        d = Path(t["dir"])
+        cands += [d.with_name(n) for n in BRIDGE_NAMES]
     return [p for p in dict.fromkeys(cands) if p != keep and p.is_dir()
             and (p / "__init__.py").is_file()]
 
@@ -302,7 +313,7 @@ INSPECT_QUERIES = ("file", "scene", "armature", "mesh", "api")
 def inspect_blend(cmd: list[str], blend: str, query: str, args: dict | None = None,
                   timeout: int = 180, sandbox_ro: list | None = None) -> dict:
     """Consulta de solo lectura sobre un .blend, en un Blender sin interfaz:
-    blender -b archivo.blend --command nemotron_bridge <consulta> '<json>'.
+    blender -b archivo.blend --command local_ai_bridge <consulta> '<json>'.
     Necesita el puente instalado y activado (lo registra al cargar)."""
     if query not in INSPECT_QUERIES:
         raise BlenderError(f"Consulta no válida: {query!r}")
@@ -325,7 +336,7 @@ def inspect_blend(cmd: list[str], blend: str, query: str, args: dict | None = No
                 raise BlenderError(res.get("error") or "Error en Blender.")
             return res["result"]
     out = (r.stdout + r.stderr).strip()
-    if "nemotron_bridge" in out and ("not found" in out.lower() or "unknown" in out.lower()):
+    if "local_ai_bridge" in out and ("not found" in out.lower() or "unknown" in out.lower()):
         raise BlenderError("El puente no está instalado o activado en este Blender: pulsa "
                            "«Instalar en Blender» en el asistente.")
     raise BlenderError("Blender no devolvió nada:\n" + out[-600:])

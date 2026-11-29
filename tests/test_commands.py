@@ -371,9 +371,9 @@ def win(qapp, tmp_path, monkeypatch, engine):
     cfg_path.parent.mkdir()
     cfg_path.write_text(json.dumps({"models_dir": str(tmp_path)}))
     monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
-    import nemotron_manager
-    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
-    w = nemotron_manager.MainWindow()
+    import local_ai_manager
+    monkeypatch.setattr(local_ai_manager.MainWindow, "_poll_vram", lambda self: None)
+    w = local_ai_manager.MainWindow()
     engine.cfg = w.cfg
     w.commands.engine = engine
     yield w
@@ -446,7 +446,7 @@ def test_atajo_talk_desde_servidor_va_a_ordenes(win, monkeypatch):
 
 
 def test_argumento_do():
-    import nemotron_manager as nm
+    import local_ai_manager as nm
     assert nm.command_arg(["x", "--do", "abre", "la", "calculadora"]) == "abre la calculadora"
     assert nm.command_arg(["x", "--do=pausa"]) == "pausa"
     assert nm.command_arg(["x", "--talk"]) is None

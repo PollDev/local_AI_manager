@@ -1,8 +1,8 @@
 """
-Nemotron Bridge — puente entre Blender y el asistente local de Nemotron Manager.
+Local AI Bridge — puente entre Blender y el asistente local de Local AI Manager.
 
-- Escucha SOLO en 127.0.0.1 y exige la clave que guarda Nemotron Manager en
-  ~/.config/nemotron-manager/blender_bridge.json (sin ese archivo no arranca).
+- Escucha SOLO en 127.0.0.1 y exige la clave que guarda Local AI Manager en
+  ~/.config/local-ai-manager/blender_bridge.json (sin ese archivo no arranca).
 - Cada petición se ejecuta en el hilo principal de Blender (bpy no admite otros hilos):
   el hilo del servidor la deja en una cola y un temporizador la atiende.
 - Consultas fijas (escena, armatures, mallas, operadores): su código está aquí, no lo
@@ -15,7 +15,7 @@ Protocolo: una línea JSON por petición {"token", "cmd", "args"} y una línea J
 respuesta {"ok": true, "result": …} o {"ok": false, "error": …}.
 
 En segundo plano (sin interfaz) responde consultas de solo lectura sobre un .blend:
-    blender -b archivo.blend --command nemotron_bridge <consulta> '<json de args>'
+    blender -b archivo.blend --command local_ai_bridge <consulta> '<json de args>'
 
 Partes adaptadas del add-on MCP de Blender Lab 1.0.3 (© 2026 Blender Authors,
 GPL-3.0-or-later): el filtro de operadores y de sys.exit (weak_sandbox), la salida
@@ -40,10 +40,10 @@ from pathlib import Path
 import bpy
 
 CONFIG = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-          / "nemotron-manager" / "blender_bridge.json")
+          / "local-ai-manager" / "blender_bridge.json")
 # Blender en flatpak tiene otro XDG_CONFIG_HOME: se mira también ~/.config
-CONFIG_FALLBACK = Path.home() / ".config" / "nemotron-manager" / "blender_bridge.json"
-BRIDGE_VERSION = "1.3"
+CONFIG_FALLBACK = Path.home() / ".config" / "local-ai-manager" / "blender_bridge.json"
+BRIDGE_VERSION = "2.0"
 MAX_REQUEST = 4 * 1024 * 1024
 JOB_TIMEOUT = 600
 MAX_OUTPUT = 8000
@@ -76,11 +76,11 @@ def load_config() -> dict | None:
     return None
 
 
-# Con Blender aislado (sin red) el puente escucha en un socket de archivo que Nemotron
+# Con Blender aislado (sin red) el puente escucha en un socket de archivo que Local AI
 # Manager comparte con el sandbox; si no, en 127.0.0.1:puerto.
-SOCKET_PATH = os.environ.get("NEMOTRON_BRIDGE_SOCKET", "")
-SANDBOXED = os.environ.get("NEMOTRON_SANDBOX") == "1"
-SHARE_DIR = os.environ.get("NEMOTRON_SHARE_DIR", "")
+SOCKET_PATH = os.environ.get("LOCAL_AI_BRIDGE_SOCKET", "")
+SANDBOXED = os.environ.get("LOCAL_AI_SANDBOX") == "1"
+SHARE_DIR = os.environ.get("LOCAL_AI_SHARE_DIR", "")
 
 
 class BridgeServer:
@@ -118,7 +118,7 @@ class BridgeServer:
         s.listen(4)
         s.settimeout(0.5)
         self.sock, self.running = s, True
-        threading.Thread(target=self._accept, daemon=True, name="nemotron-bridge").start()
+        threading.Thread(target=self._accept, daemon=True, name="local-ai-bridge").start()
         return True
 
     def stop(self):
@@ -212,7 +212,7 @@ def start_server() -> str:
         return ""
     cfg = load_config()
     if cfg is None:
-        return (f"Falta la clave ({CONFIG_FALLBACK}). Abre Nemotron Manager y pulsa "
+        return (f"Falta la clave ({CONFIG_FALLBACK}). Abre Local AI Manager y pulsa "
                 "«Instalar en Blender» en el asistente.")
     srv = BridgeServer(cfg["port"], cfg["token"], SOCKET_PATH)
     if not srv.start():
@@ -485,11 +485,11 @@ _BLOCKED_EVENTS = (
     "sqlite3.connect", "ctypes.", "winreg.", "msvcrt.")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 # un solo hook por proceso aunque el addon se recargue (los hooks no se pueden quitar)
-_GUARD = sys.__dict__.setdefault("_nemotron_guard", {"on": False, "thread": None, "blocked": []})
+_GUARD = sys.__dict__.setdefault("_local_ai_guard", {"on": False, "thread": None, "blocked": []})
 
 
 def _audit(event, args):
-    g = sys.__dict__.get("_nemotron_guard")
+    g = sys.__dict__.get("_local_ai_guard")
     if not g or not g["on"] or threading.get_ident() != g["thread"]:
         return
     if event == "open":
@@ -508,9 +508,9 @@ def _audit(event, args):
     raise PermissionError(f"Bloqueado por el modo autónomo: {what}")
 
 
-if not sys.__dict__.get("_nemotron_hook"):
+if not sys.__dict__.get("_local_ai_hook"):
     sys.addaudithook(_audit)
-    sys._nemotron_hook = True
+    sys._local_ai_hook = True
 
 
 @contextlib.contextmanager
@@ -597,11 +597,11 @@ class _Tee(io.TextIOBase):
 def cmd_run_script(code: str, label: str = "script", strict: bool = False,
                    time_limit: float = 300):
     if not scripts_allowed():
-        raise BridgeError("Ejecutar scripts está desactivado en las preferencias de Nemotron Bridge.")
+        raise BridgeError("Ejecutar scripts está desactivado en las preferencias de Local AI Bridge.")
     if not isinstance(code, str) or not code.strip():
         raise BridgeError("Script vacío.")
     out = _Tee(sys.__stdout__ or sys.stdout)
-    ns = {"bpy": bpy, "__name__": "__nemotron__", "exit": _script_exit, "quit": _script_exit}
+    ns = {"bpy": bpy, "__name__": "__local_ai__", "exit": _script_exit, "quit": _script_exit}
     ok, err, timed_out = True, None, False
     ident = threading.get_ident()
     done, state = threading.Event(), {"lock": threading.Lock(), "fired": False}
@@ -630,7 +630,7 @@ def cmd_run_script(code: str, label: str = "script", strict: bool = False,
         err = "\n".join(tb[:1] + tb[start:])[-MAX_OUTPUT:]
     if state["fired"] and not timed_out:
         _interrupt(ident, None)         # el aviso llegó tarde: se anula antes de que salte
-    _undo_push(f"Nemotron: {label}")
+    _undo_push(f"Local AI: {label}")
     text = out.getvalue()
     res = {"ok": ok, "output": text[-MAX_OUTPUT:], "error": err,
            "undo": "Ctrl+Z en Blender deshace este script"}
@@ -661,7 +661,7 @@ def cmd_checkpoint(directory: str, keep: int = 10):
 
 def cmd_run_operator(idname: str, properties: dict | None = None, label: str = ""):
     if not scripts_allowed():
-        raise BridgeError("Ejecutar acciones está desactivado en las preferencias de Nemotron Bridge.")
+        raise BridgeError("Ejecutar acciones está desactivado en las preferencias de Local AI Bridge.")
     if not isinstance(idname, str) or idname.count(".") != 1:
         raise BridgeError("idname debe tener la forma «modulo.operador».")
     if idname in BLOCKED_OPS:
@@ -682,7 +682,7 @@ def cmd_run_operator(idname: str, properties: dict | None = None, label: str = "
             result = op("EXEC_DEFAULT", **props)
         except (TypeError, RuntimeError) as e:
             raise BridgeError(f"{idname}: {e}") from None
-    _undo_push(f"Nemotron: {label or idname}")
+    _undo_push(f"Local AI: {label or idname}")
     return {"result": sorted(result), "output": out.getvalue()[-MAX_OUTPUT:]}
 
 
@@ -707,7 +707,7 @@ def cmd_screenshot(area: str = "VIEW_3D", clean: bool = False):
     con clean=True, un render rápido de la vista 3D sin interfaz (render.opengl)."""
     if bpy.app.background:
         raise BridgeError("No hay capturas en modo sin interfaz.")
-    path = Path(SHARE_DIR or tempfile.gettempdir()) / f"nemotron_capture_{os.getpid()}.png"
+    path = Path(SHARE_DIR or tempfile.gettempdir()) / f"local_ai_capture_{os.getpid()}.png"
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
     wm = bpy.context.window_manager
@@ -923,7 +923,7 @@ READ_ONLY = ("ping", "scene", "armature", "mesh", "operators", "api", "file", "o
 
 
 def _cli(argv) -> int:
-    """blender -b archivo.blend --command nemotron_bridge <consulta> '<json>' (solo lectura)."""
+    """blender -b archivo.blend --command local_ai_bridge <consulta> '<json>' (solo lectura)."""
     def out(obj):
         print("NMJSON:" + json.dumps(obj, ensure_ascii=False, default=str))
     if not argv or argv[0] not in READ_ONLY:
@@ -941,7 +941,7 @@ def _cli(argv) -> int:
 
 
 # ================================================================ interfaz
-class NemotronBridgePrefs(bpy.types.AddonPreferences):
+class LocalAIBridgePrefs(bpy.types.AddonPreferences):
     bl_idname = __package__
 
     allow_scripts: bpy.props.BoolProperty(
@@ -958,10 +958,10 @@ class NemotronBridgePrefs(bpy.types.AddonPreferences):
         col.label(text=f"Clave: {CONFIG}")
 
 
-class NEMOTRON_OT_toggle(bpy.types.Operator):
-    bl_idname = "nemotron_bridge.toggle"
+class LOCALAI_OT_toggle(bpy.types.Operator):
+    bl_idname = "local_ai_bridge.toggle"
     bl_label = "Conectar / desconectar"
-    bl_description = "Arranca o para el puente con Nemotron Manager"
+    bl_description = "Arranca o para el puente con Local AI Manager"
 
     def execute(self, context):
         if _server and _server.running:
@@ -976,24 +976,24 @@ class NEMOTRON_OT_toggle(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class NEMOTRON_PT_panel(bpy.types.Panel):
-    bl_label = "Nemotron"
+class LOCALAI_PT_panel(bpy.types.Panel):
+    bl_label = "Local AI"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Nemotron"
+    bl_category = "Local AI"
 
     def draw(self, context):
         col = self.layout.column()
         on = bool(_server and _server.running)
         col.label(text=("Conectado" + (" · aislado" if SANDBOXED else "")) if on
                   else "Desconectado", icon="LINKED" if on else "UNLINKED")
-        col.operator(NEMOTRON_OT_toggle.bl_idname, text="Desconectar" if on else "Conectar")
+        col.operator(LOCALAI_OT_toggle.bl_idname, text="Desconectar" if on else "Conectar")
         p = _prefs()
         if p:
             col.prop(p, "allow_scripts")
 
 
-CLASSES = (NemotronBridgePrefs, NEMOTRON_OT_toggle, NEMOTRON_PT_panel)
+CLASSES = (LocalAIBridgePrefs, LOCALAI_OT_toggle, LOCALAI_PT_panel)
 
 
 def _autostart():
@@ -1001,7 +1001,7 @@ def _autostart():
     if p is None or p.autostart:
         err = start_server()
         if err:
-            print(f"[Nemotron Bridge] {err}")
+            print(f"[Local AI Bridge] {err}")
     return None
 
 
@@ -1012,7 +1012,7 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     with contextlib.suppress(Exception):
-        _cli_handles.append(bpy.utils.register_cli_command("nemotron_bridge", _cli))
+        _cli_handles.append(bpy.utils.register_cli_command("local_ai_bridge", _cli))
     if not bpy.app.background:
         bpy.app.timers.register(_autostart, first_interval=1.0)
 

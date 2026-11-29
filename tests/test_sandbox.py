@@ -50,7 +50,7 @@ def test_orden_de_bwrap(fake_home, tmp_path, monkeypatch):
         assert flag in head
     assert head[head.index("--tmpfs") + 1] == "/tmp" and "/home" in head
     env = {head[i + 1]: head[i + 2] for i, x in enumerate(head) if x == "--setenv"}
-    assert env["NEMOTRON_SANDBOX"] == "1" and env["NEMOTRON_BRIDGE_SOCKET"].endswith("bridge.sock")
+    assert env["LOCAL_AI_SANDBOX"] == "1" and env["LOCAL_AI_BRIDGE_SOCKET"].endswith("bridge.sock")
     assert ("--symlink", str(exe), str(link / "blender")) == tuple(
         head[head.index("--symlink"):head.index("--symlink") + 3])
     with pytest.raises(RuntimeError, match="Flatpak"):
@@ -94,7 +94,7 @@ try:
     socket.create_connection(("1.1.1.1", 80), timeout=2); r["red"] = True
 except OSError: r["red"] = False
 r["procesos"] = len([p for p in os.listdir("/proc") if p.isdigit()])
-r["sandbox"] = os.environ.get("NEMOTRON_SANDBOX")
+r["sandbox"] = os.environ.get("LOCAL_AI_SANDBOX")
 print(json.dumps(r))
 ''')
     cmd = nm_sandbox.build_cmd([sys.executable], rw_dirs=[str(work)],

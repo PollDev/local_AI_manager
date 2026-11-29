@@ -838,7 +838,7 @@ class AssistantTab(QWidget):
         open_file = QPushButton("Abrir .blend…")
         open_file.clicked.connect(self.open_blend_file)
         self.blender_install_btn = QPushButton("Instalar en Blender")
-        self.blender_install_btn.setToolTip("Instala y activa el puente Nemotron Bridge en Blender "
+        self.blender_install_btn.setToolTip("Instala y activa el puente Local AI Bridge en Blender "
                                             "(en tu directorio de scripts o como extensión). "
                                             "Hazlo con Blender cerrado.")
         self.blender_install_btn.clicked.connect(self.install_blender_extension)
@@ -964,7 +964,7 @@ class AssistantTab(QWidget):
         ro = list(self.bcfg.get("script_dirs", []))
         inst = self.bcfg.get("install_dir")
         if inst and not ro:
-            ro.append(str(Path(inst).parents[1]))       # <scripts>/addons/nemotron_bridge
+            ro.append(str(Path(inst).parents[1]))       # <scripts>/addons/local_ai_bridge
         return {"rw_dirs": self._enabled_roots(), "ro_dirs": ro}
 
     def _check_blender(self):
@@ -1069,7 +1069,7 @@ class AssistantTab(QWidget):
         last = self.bcfg.get("install_dir")
         current = next((i for i, t in enumerate(targets) if t["dir"] == last), 0)
         label, ok = QInputDialog.getItem(
-            self, "Instalar Nemotron Bridge",
+            self, "Instalar Local AI Bridge",
             f"Blender {info.get('version', '')} · ¿dónde lo instalo?\n"
             "(Tus directorios de scripts salen primero; si están en una carpeta "
             "sincronizada, también llegará a tus otros equipos.)",
@@ -1091,7 +1091,7 @@ class AssistantTab(QWidget):
             return self._chat("error", f"{err}\nComo alternativa, arrastra "
                                        f"{nm_blender.build_extension_zip()} sobre la ventana "
                                        "de Blender.")
-        self._chat("info", summary + "\nAbre Blender: verás la pestaña «Nemotron» en la barra "
+        self._chat("info", summary + "\nAbre Blender: verás la pestaña «Local AI» en la barra "
                                      "lateral de la vista 3D (N) y se conectará solo.")
 
     # --------------------------------------------------------- carpetas
@@ -1154,7 +1154,7 @@ class AssistantTab(QWidget):
         row = QHBoxLayout()
         self.talk_btn = QPushButton("🎤 Mantén para hablar")
         self.talk_btn.setToolTip("Mantén pulsado mientras hablas.\n"
-                                 "Atajo global: nemotron-manager --talk (pulsar para empezar "
+                                 "Atajo global: local-ai-manager --talk (pulsar para empezar "
                                  "y otra vez para terminar)")
         self.talk_btn.pressed.connect(self.start_talk)
         self.talk_btn.released.connect(self.stop_talk)

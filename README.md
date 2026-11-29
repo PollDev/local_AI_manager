@@ -1,8 +1,10 @@
-# Nemotron Manager
+# Local AI Manager
 
-Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (pensada para **NVIDIA Nemotron**, compatible con **Qwen** y cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen».
+Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (optimizada para **NVIDIA Nemotron** y **Qwen**, y compatible con cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen».
 
 Internet solo hace falta para la instalación y para descargar el motor y los modelos. Después todo funciona sin conexión.
+
+> Hasta la 1.11 se llamaba **Nemotron Manager**. Desde la 1.12 es **Local AI Manager**, porque ya no se limita a Nemotron. Ver [Cambio de nombre](#cambio-de-nombre-112).
 
 ---
 
@@ -93,7 +95,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Modelo de respaldo**: si la frase no encaja y el servidor está listo, el modelo elige **una** acción de una lista cerrada (abrir app, abrir sitio, buscar, música, volumen, cerrar o «ninguna») con un esquema JSON. El código lo vuelve a comprobar: solo apps instaladas y sitios de la lista, nunca comandos ni URL inventadas. Lo que no es una orden se lo dice en una frase («eso pídeselo al asistente de archivos»).
 - **En las pestañas de asistente** (casilla **⚡ Órdenes rápidas**): lo que es claramente una orden se ejecuta al momento y sale en el chat con ⚡; lo demás va al asistente como siempre. No se cogen frases con archivos o rutas («abre rig.py», «abre ~/Descargas») ni búsquedas sin sitio («busca fotos de perros»), que siguen siendo del asistente.
 - **Voz**: 🎤 en la pestaña (usa la voz configurada en el asistente de archivos) y el atajo `--talk`. La respuesta se lee con Piper según «Cuándo leer».
-- **Atajos de teclado**: `nemotron-manager --do "pon YouTube Music"`. Con la app abierta se envía a la pestaña Órdenes; con la app cerrada se ejecuta directamente (reglas, y el modelo si el servidor está en marcha) y el resultado sale por la terminal.
+- **Atajos de teclado**: `local-ai-manager --do "pon YouTube Music"`. Con la app abierta se envía a la pestaña Órdenes; con la app cerrada se ejecuta directamente (reglas, y el modelo si el servidor está en marcha) y el resultado sale por la terminal.
 - Opcionales: `wmctrl` (traer al frente y cerrar ventanas) y `playerctl` (música). El instalador ofrece instalarlos y la pestaña avisa si faltan.
 
 ### Pestaña Asistente de archivos
@@ -139,13 +141,13 @@ Tener un asistente de IA propio, privado y local que:
 - **Abajo, dos pestañas**: **Plan** (lo que espera tu aprobación, con «Restauración…» para abrir la carpeta de puntos de restauración; «Deshacer último» no aparece porque en Blender se deshace con Ctrl+Z) y **Actividad**: cada script del modo autónomo con su hora y ✓, ✗ o ⛔ (bloqueado por la vigilancia). Doble clic muestra el código, la salida y el error.
 
 ### Blender
-- **Puente Nemotron Bridge** (Blender 4.2+, probado con 5.2): botón **Instalar en Blender** en el asistente, con Blender cerrado. La app pregunta a **tu** Blender (en segundo plano, con tus preferencias) qué directorios de scripts tienes y te deja elegir el destino:
-  - **Addon en un directorio de scripts tuyo** (salen primero; p. ej. uno en MEGA, que así llega también al portátil): se copia en `<carpeta>/addons/nemotron_bridge/` con su `bl_info`.
+- **Puente Local AI Bridge** (Blender 4.2+, probado con 5.2): botón **Instalar en Blender** en el asistente, con Blender cerrado. La app pregunta a **tu** Blender (en segundo plano, con tus preferencias) qué directorios de scripts tienes y te deja elegir el destino:
+  - **Addon en un directorio de scripts tuyo** (salen primero; p. ej. uno en MEGA, que así llega también al portátil): se copia en `<carpeta>/addons/local_ai_bridge/` con su `bl_info`.
   - **Extensión** en *User Default* (`blender --command extension install-file -r user_default -e`).
   - **Addon en los scripts de usuario** de Blender (`~/.config/blender/<versión>/scripts/addons`).
-  Después lo activa en tus preferencias, quita otras copias del puente para que no choquen y dice en el chat la ruta exacta y qué Blender ha usado. El destino elegido se recuerda. Si algo falla, se puede arrastrar `~/.local/share/nemotron-manager/nemotron_bridge.zip` sobre Blender.
-- En la vista 3D aparece la pestaña **Nemotron** (barra lateral, N) con Conectar/Desconectar y «Permitir scripts y acciones».
-- **Seguridad del puente**: escucha solo en `127.0.0.1:27560` y exige una clave aleatoria que genera la app en `~/.config/nemotron-manager/blender_bridge.json` (permisos 600); si Blender es flatpak, el puente la busca también en `~/.config`. Cada orden se ejecuta en el hilo principal de Blender (cola + `bpy.app.timers`).
+  Después lo activa en tus preferencias, quita otras copias del puente para que no choquen y dice en el chat la ruta exacta y qué Blender ha usado. El destino elegido se recuerda. Si algo falla, se puede arrastrar `~/.local/share/local-ai-manager/local_ai_bridge.zip` sobre Blender.
+- En la vista 3D aparece la pestaña **Local AI** (barra lateral, N) con Conectar/Desconectar y «Permitir scripts y acciones».
+- **Seguridad del puente**: escucha solo en `127.0.0.1:27560` y exige una clave aleatoria que genera la app en `~/.config/local-ai-manager/blender_bridge.json` (permisos 600); si Blender es flatpak, el puente la busca también en `~/.config`. Cada orden se ejecuta en el hilo principal de Blender (cola + `bpy.app.timers`).
 - **Fila Blender** en el asistente: casilla para activar las herramientas, estado (● conectado · archivo · modo), **Abrir Blender** (siempre una ventana nueva, nunca sustituye la abierta) y ⚙ para elegir el ejecutable. Busca Blender en el PATH, snap, `~/blender*/`, `/opt/blender*/` y flatpak.
 - **Consultas** (libres, código fijo de la extensión, no escrito por el modelo): `blender_status`, `blender_scene`, `blender_armature` (huesos, padre, deform, colecciones de huesos, constraints con target/subtarget, custom shapes; `detail` añade head/tail/longitud/modo de rotación), `blender_mesh` (vertex groups, modificadores, shape keys, materiales, UV) y `blender_operators` (solo los operadores de **tus** addons, con sus propiedades; los que trae Blender se descartan por su ruta de instalación).
 - **Cambios** (solo **proponen**, van al plan): `blender_propose_operator` (uno de tus operadores con propiedades) y `blender_propose_script` (script `bpy` completo; se comprueba la sintaxis al proponerlo y el código se ve con doble clic en el plan). El prompt le da tus encabezados de siempre (`rig`/`pBones`/`eBones` o `rigs`/`meshes`).
@@ -154,7 +156,7 @@ Tener un asistente de IA propio, privado y local que:
 - **API de tu Blender** (`blender_api`): propiedades (tipo, opciones de un enum, rangos), funciones de una clase de `bpy.types` (`PoseBone`), una propiedad suelta (`PoseBone.rotation_mode`), parámetros de un operador (`bpy.ops.armature.symmetrize`) o búsqueda por nombre. Sale de la introspección RNA del Blender abierto, así que coincide exactamente con tu versión. El prompt le pide consultarla antes de escribir un script si duda de un nombre.
 - **Documentación de Blender incluida** (`blender_docs`): la referencia de la API de Python (1.859 páginas) y el manual completo de Blender, con el buscador de Blender Lab MCP. Funciona sin Blender abierto y sin internet. `scope="manual"` para conceptos («inverse kinematics pole», «bendy bones ease»); `scope="api"` para la API, incluidos `mathutils`, `bmesh`, `bpy.utils`, handlers y ejemplos de código, lo que `blender_api` no cubre. También consulta por identificador (`bpy.types.PoseBone.rotation_mode`, `mathutils.Matrix.to_euler`, `bpy.*`). Busca en inglés, con todas las palabras; las respuestas se recortan para el contexto de un modelo local (unos 700 caracteres por resultado y 7.000 al leer uno entero). La documentación es la que trae el servidor de Blender Lab (Blender 5.1+); `blender_api` siempre refleja tu versión exacta.
 - **Resumen del archivo** (`blender_file_info`): datablocks por tipo, archivos externos que faltan, bibliotecas enlazadas y datos huérfanos.
-- **Consultar un `.blend` sin abrirlo** (`blender_inspect_file`): lanza un Blender sin interfaz (`blender -b archivo.blend --command nemotron_bridge <consulta>`) y devuelve el resumen, la escena, un armature o una malla. Solo lectura, sin aprobación; útil para revisar varios archivos de una carpeta.
+- **Consultar un `.blend` sin abrirlo** (`blender_inspect_file`): lanza un Blender sin interfaz (`blender -b archivo.blend --command local_ai_bridge <consulta>`) y devuelve el resumen, la escena, un armature o una malla. Solo lectura, sin aprobación; útil para revisar varios archivos de una carpeta.
 - **Filtro para los scripts** (adaptado del add-on de Blender Lab): bloquea `sys.exit()` y operadores que rompen la sesión (`wm.quit_blender`, `wm.read_factory_settings`, `wm.read_factory_userpref`, `wm.read_userpref`). No es un sandbox: el límite real sigue siendo que apruebas cada script. La salida de los scripts se ve también en la consola de Blender.
 - `blender_look`: captura descrita por el modelo de visión (solo con visión activa). Elige el área por tipo (vista 3D, Graph Editor, Dope Sheet, Outliner, nodos…; la más grande si hay varias, y si no hay ninguna dice cuáles hay) o la ventana entera; `clean=true` hace un render rápido de la vista 3D sin interfaz (`render.opengl`), mejor para juzgar el modelo o la pose.
 - `blender_open`: abre un `.blend` de las carpetas permitidas en una ventana nueva de Blender.
@@ -167,7 +169,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Solo `bpy` se ejecuta sin preguntar.** Antes de ejecutar, la **política «solo bpy»** (`nm_policy.py`) analiza el script: se permiten `bpy`, `mathutils`, `bmesh` y módulos inocuos (`math`, `random`, `re`, `collections`, `numpy`…). No se ejecuta solo, y se le explica al modelo por qué, si usa otros imports, `open`, `exec`/`eval`/`compile`, `__import__`, introspección (`__subclasses__`, `__globals__`, `getattr` con nombres calculados…), operadores que salen de la escena (`wm`, `preferences`, `extensions`, `script`, `file`, `render`, `image`, exportar e importar…), preferencias, handlers, timers, `bpy.data.libraries.write`, `use_module` o rutas de archivo. Eso solo puede **proponerlo en el plan**, para que lo apruebes.
 - **Vigilancia mientras se ejecuta** (audit hooks de Python, solo en modo autónomo): se corta en el acto cualquier intento de escribir archivos, lanzar programas, usar la red, borrar o mover archivos, usar `ctypes` o añadir otro hook, venga de un `import`, de `__import__` o de `__subclasses__`, y aunque el script se trague la excepción. Leer archivos sí se permite.
 - **Límite de tiempo**: 60 s por script autónomo y 300 s por script aprobado. Un bucle infinito se interrumpe (también si el script atrapa `Exception`) y Blender sigue funcionando.
-- **Punto de restauración**: antes del primer script autónomo de cada tarea se guarda una copia del `.blend` en `~/.local/share/nemotron-manager/blender_checkpoints/` (se conservan las 10 últimas), porque el Ctrl+Z de Blender tiene un número limitado de pasos. Al terminar, el chat dice cuántos scripts se ejecutaron y dónde está la copia.
+- **Punto de restauración**: antes del primer script autónomo de cada tarea se guarda una copia del `.blend` en `~/.local/share/local-ai-manager/blender_checkpoints/` (se conservan las 10 últimas), porque el Ctrl+Z de Blender tiene un número limitado de pasos. Al terminar, el chat dice cuántos scripts se ejecutaron y dónde está la copia.
 - **🛡 Aislar** (activado por defecto): «Abrir Blender» lo lanza con **bubblewrap**, el mecanismo de Flatpak:
   - el sistema en solo lectura y tu carpeta personal vacía;
   - en solo lectura: tu Blender, `~/.config/blender` (nada puede activar la autoejecución de scripts ni instalar addons) y tus directorios de scripts (nada puede tocar tus addons);
@@ -191,13 +193,13 @@ Tener un asistente de IA propio, privado y local que:
 - En modo voz, el modelo no razona, responde con frases cortas y sin Markdown, y no lee rutas completas. Al escribir mantiene su formato normal (el que ves en el chat) y la lectura lo adapta.
 - Limpieza del texto antes de leerlo: Markdown, emojis, rutas reducidas al nombre final, bloques de código y tablas sustituidos por un aviso («Te dejo el código / una tabla en el chat»). Si el razonamiento llega dentro del texto (`<think>`), no se lee.
 - Botón **Callar**. Ponerse a hablar o enviar un mensaje nuevo también interrumpe la lectura.
-- **Atajo global**: `nemotron-manager --talk` (una pulsación para empezar y otra para terminar). En una pestaña de asistente, lo que es una orden rápida se ejecuta y lo demás va al asistente; en Servidor u Órdenes, todo va a las órdenes.
+- **Atajo global**: `local-ai-manager --talk` (una pulsación para empezar y otra para terminar). En una pestaña de asistente, lo que es una orden rápida se ejecuta y lo demás va al asistente; en Servidor u Órdenes, todo va a las órdenes.
 - El audio se comprueba antes en un proceso aparte: si falla, la voz se desactiva y el resto de la app sigue funcionando.
 
 ## Arquitectura
 
 ```
-nemotron_manager.py   Ventana principal, pestaña Servidor, instancia única, --talk
+local_ai_manager.py   Ventana principal, pestaña Servidor, instancia única, --talk
 nm_common.py          Config, rutas, perfiles, contexto.md, utilidades (GPU, tamaños,
                       SHA-256, extracción segura). Sin Qt.
 nm_downloads.py       Ventana Descargas: motor llama.cpp, modelos GGUF, URL, importar y voz
@@ -209,7 +211,7 @@ nm_vision.py          Visión: peticiones por imagen a llama-server, etiquetas f
 nm_blender.py         Blender: clave del puente, cliente, buscar/abrir Blender, instalar extensión
 nm_policy.py          Política «solo bpy» (análisis de scripts para el modo autónomo y avisos)
 nm_sandbox.py         Blender aislado con bubblewrap (orden, comprobación, ayuda de AppArmor)
-blender_bridge/       Extensión de Blender «Nemotron Bridge» (manifest + __init__.py)
+blender_bridge/       Extensión de Blender «Local AI Bridge» (manifest + __init__.py)
 blender_docs/         Documentación de Blender (API + manual, 28 MB) y su buscador (Blender Lab MCP)
 LICENSE, NOTICE.md    GPL-3.0-or-later y componentes de terceros
 nm_voice.py           Grabación, Whisper, Piper, reproducción, troceado en frases
@@ -246,6 +248,18 @@ micrófono → Recorder (16 kHz mono) → Whisper (CPU) → texto → AgentWorke
 
 ## Instalación
 
+### Cambio de nombre (1.12)
+
+Si tenías **Nemotron Manager**, cierra la app y ejecuta `bash install.sh` como siempre. El instalador:
+- mueve `~/.config/nemotron-manager/` (configuración, perfiles, `contexto.md`, clave del puente) a `~/.config/local-ai-manager/`;
+- mueve `~/.local/share/nemotron-manager/` (motor llama.cpp, historial de deshacer, copias, puntos de restauración, caché de visión) a `~/.local/share/local-ai-manager/` y actualiza las rutas guardadas en `config.json` y `undo.json`;
+- crea de nuevo el entorno virtual (las rutas de un venv no sobreviven a un cambio de carpeta): vuelve a ofrecer la voz, y pip tira de su caché;
+- deja `~/.local/bin/nemotron-manager` como redirección a `local-ai-manager`, así que tus atajos de Cinnamon (`--talk`, `--do`) siguen funcionando, y quita la entrada antigua del menú.
+
+Si una carpeta nueva ya existe, no se toca nada (nunca mezcla ni pisa). Los modelos de `~/models` no se mueven. Si abres la app nueva sin pasar por el instalador, migra ella la configuración al arrancar.
+
+**Blender**: el puente pasa a llamarse **Local AI Bridge** (`local_ai_bridge`, pestaña «Local AI»). El de antes busca su clave en la carpeta vieja y dejará de conectar: pulsa **Instalar en Blender** en el asistente de Blender, que instala el nuevo y quita el `nemotron_bridge` de tus directorios de scripts y de tus preferencias.
+
 Requisitos: Linux Mint / Ubuntu, Python 3.10+ y una GPU NVIDIA con driver ≥ 570 (para CUDA 12). Si el driver es más antiguo, se usa Vulkan.
 
 ```bash
@@ -255,12 +269,12 @@ bash install.sh
 El instalador:
 0. (Además de lo de abajo, instala `docutils` en el entorno virtual para el buscador de la documentación de Blender.)
 1. Comprueba que esté el módulo `venv` de Python y, si falta, ofrece instalar `python3-venv` con `sudo apt`.
-2. Crea un **entorno virtual propio** en `~/.local/share/nemotron-manager/venv/`. No toca el Python del sistema (ya no usa `--break-system-packages`).
+2. Crea un **entorno virtual propio** en `~/.local/share/local-ai-manager/venv/`. No toca el Python del sistema (ya no usa `--break-system-packages`).
 3. Instala PySide6 en el entorno virtual.
 4. Ofrece instalar el soporte de voz (`faster-whisper` y `piper-tts`, unos 300 MB).
 5. Comprueba que esté `libxcb-cursor0` (Qt la necesita en X11) y ofrece instalarla. También ofrece `wmctrl` y `playerctl` para las órdenes rápidas (opcionales).
-6. Copia la app a `~/.local/share/nemotron-manager/app/`.
-7. Crea el lanzador `~/.local/bin/nemotron-manager` y la entrada del menú; los errores de arranque se guardan en `app.log` y se avisa con una notificación.
+6. Copia la app a `~/.local/share/local-ai-manager/app/`.
+7. Crea el lanzador `~/.local/bin/local-ai-manager` y la entrada del menú; los errores de arranque se guardan en `app.log` y se avisa con una notificación.
 8. Comprueba que la app importa bien.
 
 Si venías de la versión anterior (pip `--user`), el instalador indica cómo quitar esos paquetes de `~/.local/lib/python3*/`.
@@ -282,31 +296,31 @@ Después, la primera vez que se abre la app:
 Atajo global en Cinnamon (*Teclado → Atajos → Atajos personalizados*):
 
 ```
-/home/<usuario>/.local/bin/nemotron-manager --talk
+/home/<usuario>/.local/bin/local-ai-manager --talk
 ```
 
 Atajos para órdenes concretas (sin hablar):
 
 ```
-/home/<usuario>/.local/bin/nemotron-manager --do "pon YouTube Music"
-/home/<usuario>/.local/bin/nemotron-manager --do "pausa la música"
+/home/<usuario>/.local/bin/local-ai-manager --do "pon YouTube Music"
+/home/<usuario>/.local/bin/local-ai-manager --do "pausa la música"
 ```
 
 ## Rutas y archivos
 
 | Ruta | Contenido |
 |---|---|
-| `~/.config/nemotron-manager/config.json` | Configuración, perfiles, args extra de cada modelo (`model_args`), carpetas permitidas, voz, motor activo y anterior |
-| `~/.config/nemotron-manager/contexto.md` | Contexto personal para el asistente |
-| `~/.config/nemotron-manager/blender_bridge.json` | Puerto y clave del puente con Blender (600) |
-| `~/.local/share/nemotron-manager/nemotron_bridge.zip` | Extensión de Blender empaquetada |
-| `~/.local/bin/nemotron-manager` | Lanzador (usa el Python del entorno virtual) |
-| `~/.local/share/nemotron-manager/app/` | Código instalado |
-| `~/.local/share/nemotron-manager/venv/` | Entorno virtual con PySide6 y la voz |
-| `~/.local/share/nemotron-manager/llama.cpp/` | Motor descargado (versión activa + anterior) |
-| `~/.local/share/nemotron-manager/undo.json` | Historial para deshacer |
-| `~/.local/share/nemotron-manager/backups/` | Copias de archivos editados |
-| `~/.local/share/nemotron-manager/app.log` | Errores al arrancar desde el menú |
+| `~/.config/local-ai-manager/config.json` | Configuración, perfiles, args extra de cada modelo (`model_args`), carpetas permitidas, voz, motor activo y anterior |
+| `~/.config/local-ai-manager/contexto.md` | Contexto personal para el asistente |
+| `~/.config/local-ai-manager/blender_bridge.json` | Puerto y clave del puente con Blender (600) |
+| `~/.local/share/local-ai-manager/local_ai_bridge.zip` | Extensión de Blender empaquetada |
+| `~/.local/bin/local-ai-manager` | Lanzador (usa el Python del entorno virtual) |
+| `~/.local/share/local-ai-manager/app/` | Código instalado |
+| `~/.local/share/local-ai-manager/venv/` | Entorno virtual con PySide6 y la voz |
+| `~/.local/share/local-ai-manager/llama.cpp/` | Motor descargado (versión activa + anterior) |
+| `~/.local/share/local-ai-manager/undo.json` | Historial para deshacer |
+| `~/.local/share/local-ai-manager/backups/` | Copias de archivos editados |
+| `~/.local/share/local-ai-manager/app.log` | Errores al arrancar desde el menú |
 | `~/models/` | Modelos GGUF (los `.part.sha256` guardan el hash esperado de una descarga a medias) |
 | `~/models/importados/` | Modelos copiados con «Importar archivo…» |
 | `~/models/voz/` | Modelos de Whisper y voces de Piper |
@@ -399,7 +413,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 300 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 306 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -425,12 +439,13 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Flujo de aprobación: «sí» y variantes (y lo que no lo es), «sí» en el chat aplica el plan y un script fallido vuelve al modelo con el traceback, «sí» sin nada pendiente va al modelo; operadores inexistentes rechazados al proponer (con parecidos) y sin comprobar si Blender no está conectado. Con `bpy`: `ops_exist`, `blender_api` sin distinguir mayúsculas y sin clases de operadores entre los parecidos.
 - Documentación de Blender: búsqueda en el manual y en la API, lectura de un resultado entero, consultas solo con palabras vacías, ámbito no válido, identificadores (atributo dentro de una clase, método de `mathutils`, página recortada, listado de `bpy.types.*` recortado, inexistentes), sin `docutils` y la herramienta `blender_docs`. Con `bpy`: elección del área para las capturas.
 - Órdenes rápidas (con `.desktop` de prueba y un ejecutor simulado): índice con prioridad de XDG y apps ocultas, Exec con códigos de campo y flatpak (`@@u`), abrir apps por nombre en español e inglés, genérico y errores de dictado, apps por defecto (navegador, editor de texto, archivos, terminal), «otra terminal», webs y dominios dictados («github punto com»), búsquedas (YouTube Music, YouTube, Google), música, volumen (wpctl y pactl), cerrar, sitios propios (y rechazo de los que no son http/https), frases que no son órdenes (archivos, rutas, tareas del asistente); **pestaña nueva con el navegador abierto** (sin `--new-window` y trayendo la ventana al frente), abrirlo si está cerrado, `xdg-open` sin navegador por defecto, app abierta traída al frente; respuestas del modelo validadas (apps o sitios inventados, comandos, JSON roto) y petición con esquema; en la ventana: la pestaña de archivos ejecuta las órdenes y pasa lo demás, voz hacia Órdenes, «abre Blender», orden por el modelo, `--talk` según la pestaña y `--do`.
-- Versiones: `VERSION` en la app y `--version`; `tools/release.sh` en un repo temporal (zip con `nemotron_installer/` y sin `tools/` ni archivos de git, etiqueta, versión repetida, cambios sin confirmar, falta la sección en `CHANGELOG.md`, `VERSION` no válida).
+- Versiones: `VERSION` en la app y `--version`; `tools/release.sh` en un repo temporal (zip con `local_AI_manager/` y sin `tools/` ni archivos de git, etiqueta, versión repetida, cambios sin confirmar, falta la sección en `CHANGELOG.md`, `VERSION` no válida).
+- Cambio de nombre: migración de configuración y datos (motor conservado, venv y app fuera, rutas reescritas en `config.json` y `undo.json`, segunda vez sin efecto), no pisa carpetas nuevas, no mueve los datos si se ejecuta desde ellos, puente antiguo `nemotron_bridge` retirado al instalar, nombres nuevos del puente. A mano: instalador en un HOME con una instalación antigua (migración, venv nuevo, redirección `nemotron-manager`, menú antiguo retirado).
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
 
 ```bash
-~/.local/share/nemotron-manager/venv/bin/python -m pip install pytest
-QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pytest -q tests
+~/.local/share/local-ai-manager/venv/bin/python -m pip install pytest
+QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pytest -q tests
 ```
 
 **Pendiente en el equipo real:**
@@ -446,17 +461,17 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/nemotron-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.11.1** (repositorio git, número de versión en la app y `tools/release.sh`).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.12** (nuevo nombre: Local AI Manager, con migración automática desde Nemotron Manager).
 
 ## Desarrollo y versiones
 
 El proyecto es un repositorio git (rama `main`), con una etiqueta `vX.Y.Z` por versión publicada.
 
-- La versión vive en el archivo `VERSION`; la app la muestra en el título y con `nemotron-manager --version`.
+- La versión vive en el archivo `VERSION`; la app la muestra en el título y con `local-ai-manager --version`.
 - Para publicar una versión:
   1. Subir el número en `VERSION` y añadir su sección arriba del todo en `CHANGELOG.md`.
-  2. `git commit -am "Nemotron Manager X.Y.Z: …"`.
-  3. `tools/release.sh --tag`: comprueba que no haya cambios sin confirmar y que la etiqueta no exista, pasa las pruebas, crea la etiqueta `vX.Y.Z` y genera `dist/nemotron_installer_X_Y_Z.zip` (con la carpeta `nemotron_installer/` dentro, como siempre).
+  2. `git commit -am "Local AI Manager X.Y.Z: …"`.
+  3. `tools/release.sh --tag`: comprueba que no haya cambios sin confirmar y que la etiqueta no exista, pasa las pruebas, crea la etiqueta `vX.Y.Z` y genera `dist/local_AI_manager_X_Y_Z.zip` (con la carpeta `local_AI_manager/` dentro, como siempre).
   - Sin `--tag`, genera el zip del último commit sin etiquetar (para probar); `--no-tests` se salta las pruebas.
 - El zip sale de `git archive`, así que solo lleva lo confirmado: nada de `__pycache__`, `.pytest_cache` ni archivos a medias. `.gitignore`, `.gitattributes` y `tools/` no van en el zip (`export-ignore`).
 - Volver a una versión anterior: `git checkout v1.10.1` (y `git checkout main` para volver); comparar dos: `git diff v1.10.1 v1.11 -- nm_assistant.py`.

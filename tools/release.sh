@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Genera el zip de instalación de Nemotron Manager desde git.
+# Genera el zip de instalación de Local AI Manager desde git.
 #
 #   tools/release.sh --tag       crea la etiqueta vX.Y.Z (de VERSION) y su zip
 #   tools/release.sh             zip del último commit, sin etiquetar (para probar)
 #   --no-tests                   no pasa las pruebas antes
 #
-# El zip sale de `git archive`: solo lleva lo confirmado, dentro de nemotron_installer/.
+# El zip sale de `git archive`: solo lleva lo confirmado, dentro de local_AI_manager/.
 set -euo pipefail
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -43,7 +43,7 @@ fi
 
 if [ "$TESTS" = 1 ] && [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then
     PY=python3
-    VENV_PY="$HOME/.local/share/nemotron-manager/venv/bin/python"
+    VENV_PY="$HOME/.local/share/local-ai-manager/venv/bin/python"
     [ -x "$VENV_PY" ] && PY="$VENV_PY"
     if ! "$PY" -c "import pytest" 2>/dev/null; then
         echo "✗ Falta pytest en $PY ($PY -m pip install pytest) o usa --no-tests." >&2; exit 1
@@ -55,9 +55,9 @@ if [ "$TESTS" = 1 ] && [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then
 fi
 
 REF=HEAD
-NAME="nemotron_installer_${VERSION//./_}"
+NAME="local_AI_manager_${VERSION//./_}"
 if [ "$TAG" = 1 ]; then
-    git tag -a "v$VERSION" -m "Nemotron Manager $VERSION"
+    git tag -a "v$VERSION" -m "Local AI Manager $VERSION"
     REF="v$VERSION"
     echo "✓ Etiqueta v$VERSION"
 else
@@ -67,5 +67,5 @@ fi
 mkdir -p dist
 OUT="dist/$NAME.zip"
 rm -f "$OUT"
-git archive --format=zip --prefix=nemotron_installer/ -o "$OUT" "$REF"
+git archive --format=zip --prefix=local_AI_manager/ -o "$OUT" "$REF"
 echo "✓ $OUT ($(du -h "$OUT" | cut -f1))"

@@ -221,9 +221,9 @@ def test_args_extra_por_modelo(qapp, tmp_path, monkeypatch):
     cfg_path.write_text(_json.dumps({"models_dir": str(models), "profiles": {
         "Torre": {"model": str(b), "extra_args": "--n-cpu-moe 4"}}}))
     monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
-    import nemotron_manager
-    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
-    w = nemotron_manager.MainWindow()
+    import local_ai_manager
+    monkeypatch.setattr(local_ai_manager.MainWindow, "_poll_vram", lambda self: None)
+    w = local_ai_manager.MainWindow()
     try:
         assert w.extra_edit.text() == "--n-cpu-moe 4"            # migrado al modelo del perfil
         w.model_combo.setCurrentIndex(w.model_combo.findData(str(a)))

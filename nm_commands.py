@@ -14,7 +14,7 @@ YouTube Music», «pausa la música», «sube el volumen», «cierra la calculad
   Firefox al recibir una URL) y se trae la ventana al frente.
 
 Sin Qt: se usa desde la pestaña Órdenes, desde las pestañas de asistente y desde
-`nemotron-manager --do "…"`.
+`local-ai-manager --do "…"`.
 """
 import configparser
 import difflib

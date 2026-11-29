@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Instala Nemotron Manager para el usuario actual.
+# Instala Local AI Manager para el usuario actual.
 # Las dependencias de Python van en un entorno virtual propio (no se toca el Python del sistema).
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
-BASE="$HOME/.local/share/nemotron-manager"
+BASE="$HOME/.local/share/local-ai-manager"
 APP_DIR="$BASE/app"
 VENV="$BASE/venv"
 PY="$VENV/bin/python"
-LAUNCHER="$HOME/.local/bin/nemotron-manager"
-DESKTOP="$HOME/.local/share/applications/nemotron-manager.desktop"
+LAUNCHER="$HOME/.local/bin/local-ai-manager"
+DESKTOP="$HOME/.local/share/applications/local-ai-manager.desktop"
 LOG="$BASE/app.log"
 
 ask() {  # ask "pregunta" -> 0 si sí (por defecto sí)
@@ -22,7 +22,20 @@ ask() {  # ask "pregunta" -> 0 si sí (por defecto sí)
 # muere por SIGPIPE, lo que daba por ausente una librería que sí estaba.
 has_lib() { ldconfig -p | grep -F "$1" >/dev/null; }
 
-echo "Nemotron Manager $(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
+echo "Local AI Manager $(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
+# Hasta la 1.11 la app se llamaba Nemotron Manager
+OLD_LAUNCHER="$HOME/.local/bin/nemotron-manager"
+OLD_DESKTOP="$HOME/.local/share/applications/nemotron-manager.desktop"
+if [ -d "$HOME/.local/share/nemotron-manager" ] || [ -d "$HOME/.config/nemotron-manager" ]; then
+    if pgrep -f "nemotron_manager.py" >/dev/null 2>&1; then
+        echo "✗ Cierra Nemotron Manager antes de instalar (se van a mover sus carpetas)."; exit 1
+    fi
+    echo "→ Nemotron Manager ahora se llama Local AI Manager: migrando configuración y datos…"
+    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import nm_common as c
+for line in c.migrate_legacy(drop=("venv", "app")): print("  " + line)' "$SRC"
+    echo "  (el entorno virtual se crea de nuevo; los modelos de ~/models no se tocan)"
+fi
+
 echo "→ Comprobando Python y venv…"
 if ! python3 -c "import venv, ensurepip" 2>/dev/null; then
     PYVER="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
@@ -101,8 +114,8 @@ echo "→ Copiando la app a $APP_DIR"
 mkdir -p "$APP_DIR"
 rm -f "$APP_DIR"/nm_*.py                 # sin restos de versiones anteriores
 rm -rf "$APP_DIR"/blender_bridge "$APP_DIR"/blender_docs
-cp "$SRC"/nemotron_manager.py "$SRC"/nm_*.py "$APP_DIR"/
-mkdir -p "$APP_DIR"/blender_bridge                 # extensión para Blender (Nemotron Bridge)
+cp "$SRC"/local_ai_manager.py "$SRC"/nm_*.py "$APP_DIR"/
+mkdir -p "$APP_DIR"/blender_bridge                 # extensión para Blender (Local AI Bridge)
 cp "$SRC"/blender_bridge/__init__.py "$SRC"/blender_bridge/blender_manifest.toml "$APP_DIR"/blender_bridge/
 # documentación de Blender (API + manual) y su buscador, de Blender Lab MCP (GPL-3.0-or-later)
 cp -r "$SRC"/blender_docs "$APP_DIR"/
@@ -114,32 +127,42 @@ echo "→ Creando el lanzador $LAUNCHER"
 mkdir -p "$(dirname "$LAUNCHER")"
 cat > "$LAUNCHER" <<EOF
 #!/usr/bin/env bash
-# Lanzador de Nemotron Manager (usa el Python del entorno virtual).
-exec "$PY" "$APP_DIR/nemotron_manager.py" "\$@"
+# Lanzador de Local AI Manager (usa el Python del entorno virtual).
+exec "$PY" "$APP_DIR/local_ai_manager.py" "\$@"
 EOF
 chmod +x "$LAUNCHER"
+if [ -e "$OLD_LAUNCHER" ]; then        # el nombre de antes sigue valiendo para tus atajos
+    cat > "$OLD_LAUNCHER" <<EOF
+#!/usr/bin/env bash
+# Nemotron Manager ahora se llama Local AI Manager: este nombre se mantiene para tus atajos.
+exec "$LAUNCHER" "\$@"
+EOF
+    chmod +x "$OLD_LAUNCHER"
+    echo "  $OLD_LAUNCHER sigue funcionando (llama a $LAUNCHER)"
+fi
 
 echo "→ Creando acceso en el menú"
 mkdir -p "$(dirname "$DESKTOP")"
 cat > "$DESKTOP" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Nemotron Manager
-Comment=Gestor local de llama.cpp y modelos Nemotron
-Exec=sh -c '"$LAUNCHER" >> "$LOG" 2>&1 || notify-send -i dialog-error "Nemotron Manager" "No se pudo abrir. Mira $LOG"'
+Name=Local AI Manager
+Comment=Gestor local de llama.cpp y modelos de IA (Nemotron, Qwen…)
+Exec=sh -c '"$LAUNCHER" >> "$LOG" 2>&1 || notify-send -i dialog-error "Local AI Manager" "No se pudo abrir. Mira $LOG"'
 Icon=utilities-terminal
 Terminal=false
 Categories=Utility;Development;
-StartupWMClass=nemotron-manager
+StartupWMClass=local-ai-manager
 EOF
 [[ -f "$DESKTOP" ]] || { echo "  ✗ No se pudo crear $DESKTOP"; exit 1; }
+rm -f "$OLD_DESKTOP"                    # la entrada del menú de Nemotron Manager
 
 echo "→ Comprobando que la app importa bien…"
 if ! QT_QPA_PLATFORM=offscreen "$PY" -c "import sys; sys.path.insert(0, '$APP_DIR'); import nm_common, nm_filetools, nm_sources" ; then
     echo "  ✗ Algo ha fallado al importar la app. Revisa los mensajes de arriba."; exit 1
 fi
 
-echo "✓ Listo. Ábrelo desde el menú (Nemotron Manager) o con:"
+echo "✓ Listo. Ábrelo desde el menú (Local AI Manager) o con:"
 echo "  $LAUNCHER"
 echo "  Atajo de voz para Cinnamon:  $LAUNCHER --talk"
 if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then

@@ -2,6 +2,11 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.12
+- **Nuevo nombre: Local AI Manager** (antes Nemotron Manager), porque la app ya no se limita a Nemotron. Ventana y menú «Local AI Manager»; comando `local-ai-manager`; carpetas `~/.config/local-ai-manager/` y `~/.local/share/local-ai-manager/`; zip `local_AI_manager_X_Y.zip`; programa principal `local_ai_manager.py`.
+- Migración automática (instalador y, si no, la app al arrancar): mueve configuración y datos, reescribe las rutas de `config.json` y `undo.json`, rehace el entorno virtual y deja `nemotron-manager` como redirección para los atajos.
+- Puente de Blender 2.0: **Local AI Bridge** (`local_ai_bridge`, pestaña «Local AI»). «Instalar en Blender» retira el `nemotron_bridge` antiguo de los directorios de scripts y de las preferencias.
+
 ### 1.11.1
 - Repositorio git con el historial reconstruido desde los zips (una etiqueta por versión: `v1.0`, `v1.2`, `v1.3.2`, `v1.10.1`, `v1.11`).
 - Número de versión en la app: archivo `VERSION`, título de la ventana, `nemotron-manager --version` y en la cabecera del instalador.

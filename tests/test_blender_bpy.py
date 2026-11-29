@@ -19,15 +19,15 @@ BRIDGE = Path(__file__).resolve().parent.parent / "blender_bridge" / "__init__.p
 @pytest.fixture(scope="module")
 def bridge(tmp_path_factory):
     cfgdir = tmp_path_factory.mktemp("cfg")
-    (cfgdir / "nemotron-manager").mkdir()
+    (cfgdir / "local-ai-manager").mkdir()
     cfg = {"port": 27599, "token": "t" * 32}
-    (cfgdir / "nemotron-manager" / "blender_bridge.json").write_text(json.dumps(cfg))
-    spec = importlib.util.spec_from_file_location("nemotron_bridge", BRIDGE,
+    (cfgdir / "local-ai-manager" / "blender_bridge.json").write_text(json.dumps(cfg))
+    spec = importlib.util.spec_from_file_location("local_ai_bridge", BRIDGE,
                                                   submodule_search_locations=[])
     bb = importlib.util.module_from_spec(spec)
-    sys.modules["nemotron_bridge"] = bb
+    sys.modules["local_ai_bridge"] = bb
     spec.loader.exec_module(bb)
-    bb.CONFIG = cfgdir / "nemotron-manager" / "blender_bridge.json"
+    bb.CONFIG = cfgdir / "local-ai-manager" / "blender_bridge.json"
     bb.register()
     assert bb.start_server() == ""
     yield bb, nm_blender.BlenderClient(cfg)
@@ -160,14 +160,14 @@ def test_instalar_como_addon_en_directorio_de_scripts(tmp_path, monkeypatch):
         assert info["user_default"].endswith("extensions/user_default")
         target = nm_blender.install_targets(info)[0]
         nm_blender.copy_addon(Path(target["dir"]))
-        res = run_script(nm_blender._ENABLE_SCRIPT, "nemotron_bridge")
+        res = run_script(nm_blender._ENABLE_SCRIPT, "local_ai_bridge")
         assert res == {"disabled": [], "enabled": True, "error": None}
-        mod = next(m for m in addon_utils.modules() if m.__name__ == "nemotron_bridge")
-        assert addon_utils.module_bl_info(mod)["name"] == "Nemotron Bridge"
-        assert run_script(nm_blender._INFO_SCRIPT)["enabled"] == ["nemotron_bridge"]
+        mod = next(m for m in addon_utils.modules() if m.__name__ == "local_ai_bridge")
+        assert addon_utils.module_bl_info(mod)["name"] == "Local AI Bridge"
+        assert run_script(nm_blender._INFO_SCRIPT)["enabled"] == ["local_ai_bridge"]
     finally:
         with contextlib.suppress(Exception):
-            bpy.ops.preferences.addon_disable(module="nemotron_bridge")
+            bpy.ops.preferences.addon_disable(module="local_ai_bridge")
         p.filepaths.script_directories.remove(sd)
 
 

@@ -4,7 +4,7 @@ Voz del asistente: pulsar para hablar.
 micrófono (QAudioSource) → Whisper (faster-whisper, CPU) → texto
 texto en streaming → frases → Piper (CPU) → altavoces (QAudioSink)
 
-Todo local. STT y TTS van en CPU para dejar la VRAM a Nemotron.
+Todo local. STT y TTS van en CPU para dejar la VRAM al modelo de texto.
 """
 import os
 import queue

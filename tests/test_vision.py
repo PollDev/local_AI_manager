@@ -266,9 +266,9 @@ def test_fila_vision_del_servidor(qapp, tmp_path, monkeypatch):
     cfg_path.write_text(json.dumps({"models_dir": str(models),
                                     "profiles": {"Torre": {"model": str(with_vision)}}}))
     monkeypatch.setattr(nm_common, "CONFIG_PATH", cfg_path)
-    import nemotron_manager
-    monkeypatch.setattr(nemotron_manager.MainWindow, "_poll_vram", lambda self: None)
-    w = nemotron_manager.MainWindow()
+    import local_ai_manager
+    monkeypatch.setattr(local_ai_manager.MainWindow, "_poll_vram", lambda self: None)
+    w = local_ai_manager.MainWindow()
     try:
         assert w.mmproj_combo.count() == 2 and w.mmproj_combo.currentText() == "mmproj-F16.gguf"
         assert w.vision_chk.isChecked()

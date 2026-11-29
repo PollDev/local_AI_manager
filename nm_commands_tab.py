@@ -6,7 +6,7 @@ Pestaña Órdenes: órdenes rápidas estilo Siri (abrir apps y webs, música, vo
 - Voz: el botón 🎤 de esta pestaña y el atajo global `--talk` (desde Servidor u Órdenes)
   mandan lo dicho aquí. Desde las pestañas de asistente, lo que es claramente una orden
   se ejecuta al momento y lo demás va al asistente.
-- `nemotron-manager --do "pon YouTube Music"` para atajos de teclado.
+- `local-ai-manager --do "pon YouTube Music"` para atajos de teclado.
 """
 import html
 import json

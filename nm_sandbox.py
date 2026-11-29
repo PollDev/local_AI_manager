@@ -6,7 +6,7 @@ Dentro del sandbox Blender ve:
 - su propia carpeta de instalación, ~/.config/blender y los directorios de scripts en
   solo lectura (nada puede activar la autoejecución de scripts ni tocar tus addons);
 - con escritura, solo las carpetas que se le den (las permitidas del asistente), la de
-  puntos de restauración y la carpeta compartida con Nemotron Manager (socket y capturas);
+  puntos de restauración y la carpeta compartida con Local AI Manager (socket y capturas);
 - su propio /tmp, sin red, sin ver otros procesos; la GPU y la pantalla (X11/Wayland).
 
 Límite conocido: con X11, cualquier ventana puede leer o enviar pulsaciones a las demás.
@@ -32,7 +32,7 @@ un perfil. Se arregla una vez (no hace falta reiniciar):
 def runtime_dir() -> Path:
     """Carpeta privada compartida con el sandbox (socket del puente y capturas)."""
     base = os.environ.get("XDG_RUNTIME_DIR")
-    d = Path(base) / "nemotron-manager" if base and os.path.isdir(base) else DATA_DIR / "run"
+    d = Path(base) / "local-ai-manager" if base and os.path.isdir(base) else DATA_DIR / "run"
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)
     return d
@@ -78,7 +78,7 @@ def build_cmd(blender_cmd: list[str], *, rw_dirs=(), ro_dirs=(), blend: str | No
         raise RuntimeError("Falta bubblewrap (bwrap).")
     if not blender_cmd or blender_cmd[0] == "flatpak":
         raise RuntimeError("El Blender de Flatpak ya va en su propio sandbox; el aislamiento "
-                           "de Nemotron Manager es para un Blender normal o portable.")
+                           "de Local AI Manager es para un Blender normal o portable.")
     blender = os.path.realpath(blender_cmd[0])
     home = Path.home()
     rt = runtime_dir()
@@ -126,9 +126,9 @@ def build_cmd(blender_cmd: list[str], *, rw_dirs=(), ro_dirs=(), blend: str | No
             a += ["--ro-bind", sock, sock]
     a += ["--unshare-net", "--unshare-pid", "--unshare-uts", "--hostname", "blender-aislado",
           "--new-session",
-          "--setenv", "NEMOTRON_SANDBOX", "1",
-          "--setenv", "NEMOTRON_BRIDGE_SOCKET", str(socket_path()),
-          "--setenv", "NEMOTRON_SHARE_DIR", str(rt),
+          "--setenv", "LOCAL_AI_SANDBOX", "1",
+          "--setenv", "LOCAL_AI_BRIDGE_SOCKET", str(socket_path()),
+          "--setenv", "LOCAL_AI_SHARE_DIR", str(rt),
           "--setenv", "HOME", str(home)]
     for var in ("DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GNOME_KEYRING_CONTROL",
                 "GPG_AGENT_INFO", "SESSION_MANAGER"):

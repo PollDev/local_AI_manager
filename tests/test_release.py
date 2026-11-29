@@ -14,12 +14,12 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="sin git")
 def test_version_de_la_app():
     import nm_common
     v = (ROOT / "VERSION").read_text().strip()
-    assert nm_common.APP_VERSION == v and nm_common.USER_AGENT == f"nemotron-manager/{v}".encode()
-    out = subprocess.run([sys.executable, str(ROOT / "nemotron_manager.py"), "--version"],
+    assert nm_common.APP_VERSION == v and nm_common.USER_AGENT == f"local-ai-manager/{v}".encode()
+    out = subprocess.run([sys.executable, str(ROOT / "local_ai_manager.py"), "--version"],
                          capture_output=True, text=True, timeout=60,
                          env={"QT_QPA_PLATFORM": "offscreen", "PATH": "/usr/bin:/bin",
                               "HOME": str(Path.home())})
-    assert out.stdout.strip() == f"Nemotron Manager {v}"
+    assert out.stdout.strip() == f"Local AI Manager {v}"
 
 
 def test_version_sin_archivo(tmp_path, monkeypatch):
@@ -64,12 +64,12 @@ def test_release_con_etiqueta(repo):
     r = _release(repo, "--tag")
     assert r.returncode == 0, r.stderr
     assert _git(repo, "tag").stdout.split() == ["v2.0"]
-    z = zipfile.ZipFile(repo / "dist" / "nemotron_installer_2_0.zip")
+    z = zipfile.ZipFile(repo / "dist" / "local_AI_manager_2_0.zip")
     names = z.namelist()
-    assert "nemotron_installer/VERSION" in names and "nemotron_installer/install.sh" in names
-    assert not any(n.startswith("nemotron_installer/tools/") or n.endswith(".gitignore")
+    assert "local_AI_manager/VERSION" in names and "local_AI_manager/install.sh" in names
+    assert not any(n.startswith("local_AI_manager/tools/") or n.endswith(".gitignore")
                    or n.endswith(".gitattributes") for n in names)
-    assert "nemotron_installer/docs/tools/x.rst" in names       # solo se excluye /tools/
+    assert "local_AI_manager/docs/tools/x.rst" in names       # solo se excluye /tools/
     r = _release(repo, "--tag")                       # la misma versión otra vez
     assert r.returncode == 1 and "ya existe" in r.stderr
 
@@ -78,7 +78,7 @@ def test_release_de_prueba_sin_etiqueta(repo):
     r = _release(repo)
     assert r.returncode == 0, r.stderr
     assert not _git(repo, "tag").stdout.strip()
-    assert len(list((repo / "dist").glob("nemotron_installer_2_0_*.zip"))) == 1
+    assert len(list((repo / "dist").glob("local_AI_manager_2_0_*.zip"))) == 1
 
 
 def test_release_rechaza(repo):

@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
-id = "nemotron_bridge"
+id = "local_ai_bridge"
 version = "1.0.0"
-name = "Nemotron Bridge"
-tagline = "Conecta Blender con el asistente local de Nemotron Manager"
+name = "Local AI Bridge"
+tagline = "Conecta Blender con el asistente de Local AI Manager"
 maintainer = "Poll"
 type = "add-on"
 tags = ["System", "Development"]

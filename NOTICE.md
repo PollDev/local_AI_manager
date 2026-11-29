@@ -1,6 +1,6 @@
-# Nemotron Manager — licencia y componentes de terceros
+# Local AI Manager — licencia y componentes de terceros
 
-Nemotron Manager se distribuye con licencia **GNU General Public License v3.0 o
+Local AI Manager se distribuye con licencia **GNU General Public License v3.0 o
 posterior** (GPL-3.0-or-later). El texto completo está en [`LICENSE`](LICENSE).
 
 Si compartes la app (aunque sea gratis), la GPL pide que el código fuente esté

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Nemotron Manager — gestor gráfico para llama-server (llama.cpp).
+Local AI Manager — gestor gráfico para llama-server (llama.cpp).
 
 Arranca y para llama-server, elige modelo .gguf, parámetros por perfil
 (torre / portátil), muestra estado, VRAM y log. Todo en local.
@@ -24,9 +24,10 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nm_common import (APP_ID, APP_VERSION, describe_sampling, engine_lib_dirs, expand,  # noqa: E402
-                       find_mmproj, find_models, load_config, port_in_use, sampling_for,
-                       save_config, server_binary, vision_args)
+from nm_common import (APP_ID, APP_VERSION, migrate_legacy, describe_sampling,  # noqa: E402
+                       engine_lib_dirs, expand, find_mmproj, find_models, load_config,
+                       port_in_use, sampling_for, save_config, server_binary,
+                       vision_args)
 from nm_assistant import AssistantTab  # noqa: E402
 from nm_commands_tab import CommandsTab  # noqa: E402
 from nm_downloads import DownloadsDialog  # noqa: E402
@@ -70,7 +71,7 @@ class Collapsible(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"Nemotron Manager {APP_VERSION}")
+        self.setWindowTitle(f"Local AI Manager {APP_VERSION}")
         self.cfg = load_config()
         self.state = STOPPED
         self.active_port = None
@@ -479,7 +480,7 @@ class MainWindow(QMainWindow):
             return self._fail(f"Args extra mal formados: {e}")
         if "--host" in [a.split("=")[0] for a in extra]:
             if QMessageBox.question(
-                    self, "Nemotron Manager",
+                    self, "Local AI Manager",
                     "Los argumentos extra incluyen --host, que sustituye a 127.0.0.1.\n\n"
                     "Si usas 0.0.0.0 u otra IP, la API quedará accesible desde la red "
                     "sin contraseña. ¿Arrancar igualmente?") != QMessageBox.Yes:
@@ -673,7 +674,7 @@ class MainWindow(QMainWindow):
 
     def _fail(self, msg: str):
         self._set_state(ERROR)
-        QMessageBox.warning(self, "Nemotron Manager", msg)
+        QMessageBox.warning(self, "Local AI Manager", msg)
 
     # -------------------------------------------------- para el asistente
     def server_ready(self) -> bool:
@@ -804,13 +805,15 @@ def run_command_headless(text: str) -> int:
 
 def main() -> int:
     if "--version" in sys.argv:
-        print(f"Nemotron Manager {APP_VERSION}")
+        print(f"Local AI Manager {APP_VERSION}")
         return 0
+    for line in migrate_legacy():                # antes se llamaba Nemotron Manager
+        print(f"[{APP_ID}] {line}")
     if command_arg(sys.argv) == "":
-        print('Uso: nemotron-manager --do "abre la calculadora"')
+        print('Uso: local-ai-manager --do "abre la calculadora"')
         return 2
     app = QApplication(sys.argv)
-    app.setApplicationName("Nemotron Manager")
+    app.setApplicationName("Local AI Manager")
     app.setApplicationVersion(APP_VERSION)
     app.setDesktopFileName(APP_ID)
 
