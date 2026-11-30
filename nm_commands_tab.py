@@ -3,6 +3,8 @@ Pestaña Órdenes: órdenes rápidas estilo Siri (abrir apps y webs, música, vo
 
 - Camino rápido por reglas (nm_commands) y, si no encaja y el servidor está listo,
   el modelo elige una acción de una lista cerrada.
+- Memoria corta: recuerda las últimas órdenes unos minutos («otra vez», «ciérrala»,
+  «y ahora divídelo entre dos»). 🧹 la borra.
 - Voz: el botón 🎤, manos libres (🎧) y el atajo de voz (desde Servidor u Órdenes)
   mandan lo dicho aquí. Desde las pestañas de asistente, lo que es claramente una orden
   se ejecuta al momento y lo demás va al asistente.
@@ -32,13 +34,15 @@ def missing_tools() -> list[str]:
 class ModelWorker(QThread):
     done = Signal(object, str)            # Action | None, error
 
-    def __init__(self, engine, text, url, sampling, parent=None):
+    def __init__(self, engine, text, url, sampling, history=None, parent=None):
         super().__init__(parent)
         self.engine, self.text, self.url, self.sampling = engine, text, url, sampling
+        self.history = history or []           # copia: la memoria sigue en el hilo de la UI
 
     def run(self):
         try:
-            self.done.emit(self.engine.plan_with_model(self.text, self.url, self.sampling), "")
+            self.done.emit(self.engine.plan_with_model(self.text, self.url, self.sampling,
+                                                       history=self.history), "")
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             self.done.emit(None, str(e))
 
@@ -83,6 +87,7 @@ class CommandsTab(QWidget):
         self.worker = None
         self._pending_voice = False
         self._pending_speaker = None
+        self._pending_text = ""
         self._build_ui()
         self.refresh_info()
 
@@ -103,8 +108,15 @@ class CommandsTab(QWidget):
         reload_btn = QPushButton("⟳ Apps")
         reload_btn.setToolTip("Volver a leer las apps instaladas y el navegador por defecto")
         reload_btn.clicked.connect(lambda: self.refresh_info(force=True))
+        self.forget_btn = QPushButton("🧹")
+        self.forget_btn.setToolTip(
+            "Olvidar las órdenes anteriores.\nSe recuerdan las últimas para entender «otra "
+            "vez», «ciérrala» o «y ahora divídelo entre dos»;\nsolo mientras la app está "
+            "abierta y se olvidan solas tras unos minutos sin hablar.")
+        self.forget_btn.clicked.connect(self.forget)
         top.addWidget(self.enabled_chk)
         top.addWidget(self.info, 1)
+        top.addWidget(self.forget_btn)
         top.addWidget(sites_btn)
         top.addWidget(reload_btn)
         lay.addLayout(top)
@@ -121,6 +133,8 @@ class CommandsTab(QWidget):
             "Queen», «pausa la música», «siguiente canción», «sube el volumen», «volumen al "
             "30», «cierra la calculadora», «abre github punto com».<br>Si no es una orden que "
             "conozca y el servidor está listo, decide el modelo (solo entre estas acciones)."
+            "<br>Se acuerda de las últimas órdenes: «otra vez», «ciérrala», «repite la "
+            "canción»."
             "</i></p>")
         lay.addWidget(self.log, 1)
         self.voice_status = QLabel("")
@@ -171,6 +185,10 @@ class CommandsTab(QWidget):
         self.talk_btn.setEnabled(bool(talk and talk.isEnabled()))
         self.hf_btn.setEnabled(bool(talk and talk.isEnabled()))
 
+    def forget(self):
+        self.engine.memory.clear()
+        self._line("🧹", "Olvido las órdenes anteriores.", "#888")
+
     def _edit_sites(self):
         d = SitesDialog(self.cfg["commands"].get("sites", {}), self)
         if d.exec():
@@ -200,7 +218,7 @@ class CommandsTab(QWidget):
         if sp:
             sp.say(text)
 
-    def _do(self, action, voice: bool, speaker=None) -> str:
+    def _do(self, action, voice: bool, speaker=None, text: str = "") -> str:
         if action.kind == "blender":
             self.win.blender_assistant.open_blender()
             msg = "Abriendo Blender."
@@ -208,8 +226,13 @@ class CommandsTab(QWidget):
         else:
             r = self.engine.execute(action)
             msg, ok = r.message, r.ok
-        tag = " (modelo)" if action.source == "model" else ""
-        self._line("⚡" if ok else "⚠", msg + tag, "" if ok else "#d73a49")
+        tag = {"model": " (modelo)", "memory": " (lo de antes)"}.get(action.source, "")
+        if action.kind == "reply":                   # respuesta del modelo: no es un error
+            self._line("💬", msg + tag)
+        else:
+            self._line("⚡" if ok else "⚠", msg + tag, "" if ok else "#d73a49")
+        if text:
+            self.engine.memory.add(text, action, msg, ok)
         self._say(msg, voice, speaker)
         return msg
 
@@ -219,9 +242,9 @@ class CommandsTab(QWidget):
         if not self.enabled:
             self._line("⚠", "Las órdenes rápidas están desactivadas.", "#d73a49")
             return
-        action = self.engine.plan(text)
+        action = self.engine.plan_followup(text) or self.engine.plan(text)
         if action:
-            self._do(action, voice, speaker)
+            self._do(action, voice, speaker, text)
             return
         if looks_like_file(text):
             self._line("⚠", "Eso parece un archivo: pídeselo al asistente de archivos.",
@@ -236,9 +259,10 @@ class CommandsTab(QWidget):
         if self.worker and self.worker.isRunning():
             return
         self._line("…", "Lo interpreta el modelo…", "#888")
-        self._pending_voice, self._pending_speaker = voice, speaker
+        self._pending_voice, self._pending_speaker, self._pending_text = voice, speaker, text
         self.worker = ModelWorker(self.engine, text, self.win.api_url() + "/chat/completions",
-                                  self.win.sampling_params(False), self)
+                                  self.win.sampling_params(False),
+                                  self.engine.memory.messages(), self)
         self.worker.done.connect(self._model_done)
         self.worker.start()
 
@@ -247,7 +271,7 @@ class CommandsTab(QWidget):
         if err or action is None:
             self._line("⚠", f"El modelo no ha respondido: {err}", "#d73a49")
             return
-        self._do(action, voice, speaker)
+        self._do(action, voice, speaker, self._pending_text)
 
     def try_fast(self, text: str, voice: bool = False, speaker=None) -> str | None:
         """Para las pestañas de asistente: si es claramente una orden, la ejecuta y devuelve
@@ -258,4 +282,4 @@ class CommandsTab(QWidget):
         if not action or (action.kind == "search" and not action.explicit):
             return None
         self._line("🎤 Tú:" if voice else "Tú:", text)
-        return self._do(action, voice, speaker)
+        return self._do(action, voice, speaker, text)

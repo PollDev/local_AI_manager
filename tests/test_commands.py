@@ -450,3 +450,165 @@ def test_argumento_do():
     assert nm.command_arg(["x", "--do", "abre", "la", "calculadora"]) == "abre la calculadora"
     assert nm.command_arg(["x", "--do=pausa"]) == "pausa"
     assert nm.command_arg(["x", "--talk"]) is None
+
+
+# ----------------------------------------------------------------- memoria
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def remember(engine, text):
+    """Como la pestaña: plan (con lo de antes), ejecuta y lo guarda en la memoria."""
+    a = engine.plan_followup(text) or engine.plan(text)
+    r = engine.execute(a)
+    engine.memory.add(text, a, r.message, r.ok)
+    return a, r
+
+
+@pytest.mark.parametrize("text,url", [
+    ("Ahora ponme YouTube Music.", "https://music.youtube.com"),
+    ("y ahora pon youtube music", "https://music.youtube.com"),
+    ("a ver, abre github punto com", "https://github.com"),
+])
+def test_relleno_de_conversacion(engine, text, url):
+    assert plan(engine, text)[2] == url
+
+
+@pytest.mark.parametrize("text", [
+    "repite la canción", "pon otra vez esta canción", "esta canción otra vez",
+    "otra vez la canción", "desde el principio", "vuelve a empezar la canción"])
+def test_repetir_cancion(engine, text):
+    a = engine.plan(text)
+    assert (a.kind, a.target) == ("media", "restart")
+    assert engine.execute(a).message == "Desde el principio."
+    assert ["playerctl", "position", "0"] in engine.runner.ran
+
+
+def test_otra_vez_repite_lo_ultimo(engine):
+    assert engine.plan_followup("otra vez") is None             # sin nada antes
+    remember(engine, "pasa de canción")
+    for text in ("Otra vez.", "repítelo", "de nuevo", "y otra más"):
+        a, r = remember(engine, text)
+        assert (a.kind, a.target, a.source) == ("media", "next", "memory") and r.ok
+    assert engine.runner.ran.count(["playerctl", "next"]) == 5
+
+
+def test_otra_vez_salta_respuestas_y_fallos(engine):
+    remember(engine, "sube el volumen")
+    engine.memory.add("cuánto es 2 más 2", nc.Action("reply", label="4", source="model"),
+                      "4", False)
+    engine.runner.replies[("playerctl", "pause")] = (1, "No players found")
+    remember(engine, "pausa")                                    # falla: no cuenta
+    assert engine.plan_followup("otra vez").target == "up"
+
+
+def test_ciérrala_cierra_la_ultima_app(engine):
+    engine.runner.windows_out = WINS
+    assert engine.plan_followup("ciérrala") is None
+    engine.runner.windows_out = ""
+    remember(engine, "abre la calculadora")
+    remember(engine, "pausa")
+    a = engine.plan_followup("ciérrala")
+    assert (a.kind, a.label, a.source) == ("close_app", "Calculadora", "memory")
+    assert engine.plan_followup("cierra eso").label == "Calculadora"
+    engine.runner.windows_out = WINS
+    remember(engine, "ciérrala")
+    assert engine.plan_followup("ciérrala") is None             # ya está cerrada
+
+
+def test_memoria_limitada_y_caduca(engine):
+    clock = Clock()
+    engine.memory = nc.CommandMemory(turns=3, minutes=5, clock=clock)
+    for text in ("sube el volumen", "baja el volumen", "pausa", "siguiente canción"):
+        remember(engine, text)
+    assert [t.text for t in engine.memory.items()] == ["baja el volumen", "pausa",
+                                                       "siguiente canción"]
+    clock.t += 4 * 60
+    assert len(engine.memory) == 3
+    clock.t += 2 * 60                                            # 6 min desde la última
+    assert len(engine.memory) == 0 and engine.plan_followup("otra vez") is None
+    engine.memory = nc.CommandMemory(turns=0)                    # memoria desactivada
+    remember(engine, "pausa")
+    assert len(engine.memory) == 0
+
+
+def test_memoria_en_config(engine):
+    e = nc.CommandEngine({"commands": {"memory_turns": 2, "memory_minutes": 1}},
+                         index=engine.index, runner=engine.runner)
+    assert (e.memory.turns, e.memory.minutes) == (2, 1)
+    assert nc.CommandEngine({}).memory.turns == 6
+
+
+def test_modelo_recibe_el_historial(engine, monkeypatch):
+    sent = {}
+
+    def fake_post(url, body, timeout):
+        sent.update(body)
+        return json.dumps({"action": "none", "target": "", "query": "",
+                           "reply": "49 entre dos son 24,5."})
+    monkeypatch.setattr(engine, "_post", fake_post)
+    remember(engine, "abre la calculadora")
+    engine.memory.add("dime cuánto es 24 más 25",
+                      nc.Action("reply", label="24 más 25 son 49.", source="model"),
+                      "24 más 25 son 49.", False)
+    a = engine.plan_with_model("y divídelo entre dos", "http://x/v1/chat/completions")
+    msgs = sent["messages"]
+    assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user", "assistant",
+                                         "user"]
+    assert msgs[1]["content"] == "abre la calculadora"
+    assert json.loads(msgs[2]["content"]) == {"action": "open_app", "target": "Calculadora",
+                                              "query": "", "reply": "Abriendo Calculadora."}
+    assert json.loads(msgs[4]["content"])["action"] == "none"
+    assert "49" in msgs[4]["content"] and msgs[-1]["content"] == "y divídelo entre dos"
+    assert a.kind == "reply" and a.label == "49 entre dos son 24,5."
+    engine.plan_with_model("pausa", "http://x", history=[])     # historial explícito
+    assert len(sent["messages"]) == 2
+
+
+def test_modelo_acepta_restart(engine):
+    a = engine.action_from_model('{"action":"media","target":"restart","query":"","reply":""}')
+    assert (a.kind, a.target) == ("media", "restart")
+
+
+def test_ventana_recuerda_y_olvida(win, monkeypatch):
+    tab = win.commands
+    eng = tab.engine
+    tab.run("pasa de canción")
+    tab.run("otra vez")
+    assert eng.runner.ran.count(["playerctl", "next"]) == 2
+    assert "(lo de antes)" in tab.log.toPlainText()
+    # lo que se ejecuta desde un asistente también cuenta
+    win.assistant.input.setText("abre la calculadora")
+    win.assistant.send()
+    eng.runner.windows_out = WINS
+    tab.run("ciérrala")
+    assert ["wmctrl", "-i", "-c", "0x02"] in eng.runner.ran
+    # respuesta del modelo: 💬 (no error) y entra en el historial que recibe
+    monkeypatch.setattr(win, "server_ready", lambda: True)
+    bodies = []
+
+    def fake_post(url, body, timeout):
+        bodies.append(body)
+        return json.dumps({"action": "none", "target": "", "query": "", "reply": "Son 49."})
+    monkeypatch.setattr(eng, "_post", fake_post)
+    tab.run("cuánto es 24 más 25")
+    tab.worker.wait(5000)
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.processEvents()
+    assert "💬 Son 49. (modelo)" in tab.log.toPlainText()
+    tab.run("y divido entre dos")
+    tab.worker.wait(5000)
+    QCoreApplication.processEvents()
+    assert "Son 49." in json.dumps(bodies[-1]["messages"], ensure_ascii=False)
+    n = len(eng.memory)
+    assert n >= 5
+    tab.forget_btn.click()
+    assert len(eng.memory) == 0 and "Olvido" in tab.log.toPlainText()
+    tab.run("otra vez")                     # sin memoria: va al modelo, no repite
+    tab.worker.wait(5000)
+    QCoreApplication.processEvents()
+    assert eng.runner.ran.count(["playerctl", "next"]) == 2

@@ -2,6 +2,15 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.25
+- **Órdenes con memoria**: la pestaña Órdenes recuerda las últimas órdenes (6) y lo que pasó con cada una, mientras no pasen 5 minutos sin hablar. Solo en memoria, mientras la app está abierta; 🧹 las olvida. Se cambia con `commands.memory_turns` y `commands.memory_minutes` en `config.json` (`memory_turns: 0` la desactiva).
+  - Sin modelo: «otra vez», «repítelo», «de nuevo», «otra más» repiten la última orden que funcionó (salen con «(lo de antes)»). «Ciérrala», «ciérralo», «cierra eso» cierran la última app abierta.
+  - Con el modelo: recibe el historial como conversación (cada orden con su acción y su resultado), así entiende «cierra YouTube Music» después de haberla abierto o «y ahora divídelo entre dos» después de una cuenta.
+  - También cuentan las órdenes ejecutadas desde las pestañas de asistente.
+- **Repetir la canción**: «repite la canción», «pon otra vez esta canción», «desde el principio» vuelven al principio de la que suena (`playerctl position 0`). El modelo también puede elegirlo.
+- **Respuestas sin error**: cuando el modelo contesta en vez de ejecutar (una cuenta rápida, «¿qué quieres que haga?»), sale con 💬 y no en rojo como un fallo. El prompt le deja responder preguntas rápidas en una frase.
+- Reglas: «ahora», «y ahora», «y», «luego», «a ver», «bueno», «pues» al principio ya no impiden reconocer la orden («Ahora ponme YouTube Music» iba al modelo).
+
 ### 1.24
 - **Carpetas y archivos por separado**: `list_dir` devuelve `folders` y `files` en listas distintas, primero las carpetas, y `kind="folders"` lista solo las carpetas (antes se mezclaban por orden alfabético y «lista solo los directorios» daba 0). `search` también admite `kind`.
 - **Nombres dictados**: en el dictado, «barra baja» y «guion bajo» se escriben `_`, y «punto patch», «punto pdf»… se escriben `.patch`, `.pdf`. `search` ignora esas palabras y, si no encuentra nada, sugiere nombres parecidos.

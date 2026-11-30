@@ -9,6 +9,9 @@ YouTube Music», «pausa la música», «sube el volumen», «cierra la calculad
 - Camino de respaldo con el modelo (si el servidor está listo): elige UNA acción de una
   lista cerrada mediante un esquema JSON. El modelo nunca escribe comandos: solo nombra
   una app instalada, un sitio de la lista, una acción de música o de volumen.
+- Memoria corta: las últimas órdenes (y lo que pasó) se recuerdan unos minutos. Así
+  «otra vez», «ciérrala» o «y ahora divídelo entre dos» se entienden. Las referencias
+  claras se resuelven por reglas; el resto, el modelo con el historial delante.
 - Las webs se abren en el navegador por defecto (xdg-settings). Si ya está abierto, la
   página sale en una pestaña nueva de su ventana (así funcionan Chromium, Brave y
   Firefox al recibir una URL) y se trae la ventana al frente.
@@ -80,6 +83,7 @@ DEFAULT_SEARCH = "google"             # «busca X» sin decir dónde
 
 # palabras que no cambian la orden
 LEAD_WORDS = ("oye", "hey", "eh", "nemo", "nemotron", "asistente", "venga", "vale",
+              "ahora", "y ahora", "y", "luego", "despues", "tambien", "a ver", "bueno", "pues",
               "por favor", "porfa", "porfi", "puedes", "podrias", "me puedes", "me podrias",
               "quiero que", "necesito que", "haz el favor de")
 TAIL_WORDS = ("por favor", "porfa", "porfi", "gracias", "ahora", "ya", "rapido")
@@ -446,7 +450,7 @@ class Action:
     label: str = ""
     new: bool = False           # «abre otra terminal»: no reutilizar la ventana
     explicit: bool = True       # búsqueda con sitio o «música» dicho (no «busca X» a secas)
-    source: str = "rules"       # rules | model
+    source: str = "rules"       # rules | model | memory
 
     def describe(self) -> str:
         return {"open_app": f"abrir {self.label}", "open_url": f"abrir {self.label}",
@@ -468,6 +472,12 @@ IN_BROWSER_RE = re.compile(r"\s+en\s+(?:el\s+)?(?:navegador|brave(?:\s+origin)?|
 NEW_RE = re.compile(r"^(?:otra|otro|una nueva|un nuevo|nueva|nuevo)\s+")
 
 MEDIA_RULES = [
+    (re.compile(r"^(?:repite|repetir|vuelve a poner(?:me)?|pon(?:me)? otra vez|pon(?:me)? de "
+                r"nuevo|vuelve a empezar|empieza)\s+(?:la\s+|esta\s+|esa\s+)?(?:cancion|"
+                r"tema|pista)(?:\s+(?:otra vez|de nuevo|desde el principio))?$|"
+                r"^(?:otra vez|de nuevo)\s+(?:la\s+|esta\s+|esa\s+)?(?:cancion|tema)$|"
+                r"^(?:la\s+|esta\s+)?(?:cancion|tema)\s+(?:otra vez|de nuevo|desde el "
+                r"principio)$|^desde el principio$"), "restart"),
     (re.compile(r"^(?:pausa|pausar|para|parar|deten|detener|stop)(?:\s+(?:la|el)?\s*"
                 r"(?:musica|cancion|reproduccion|video|audio|tema))?$"), "pause"),
     (re.compile(r"^(?:pon\s+)?(?:la\s+)?(?:musica|cancion)\s+en\s+pausa$"), "pause"),
@@ -495,6 +505,88 @@ VOLUME_SET_RE = re.compile(r"^(?:pon\s+)?(?:el\s+)?(?:volumen|sonido)\s+(?:al|a|
                            r"(\d{1,3})(?:\s*(?:por ciento|%))?$")
 
 
+# ============================================================ memoria
+REPEAT_RE = re.compile(r"^(?:otra vez|otra|otro|de nuevo|repite(?:lo)?|repitelo|una vez mas|"
+                       r"otra mas|lo mismo|hazlo (?:otra vez|de nuevo)|vuelve a hacerlo|"
+                       r"(?:y\s+)?otra vez mas)$")
+CLOSE_IT_RE = re.compile(r"^(?:cierra(?:la|lo|las|los)|cierrame(?:la|lo)|"
+                         r"cierra(?:me)?\s+(?:eso|esa|ese|esto|esta|este)(?:\s+(?:app|"
+                         r"aplicacion|programa|ventana))?)$")
+
+
+@dataclass
+class Turn:
+    text: str                   # lo que dijo el usuario
+    action: Action
+    result: str                 # lo que se le contestó
+    ok: bool
+    when: float
+
+
+class CommandMemory:
+    """Memoria corta de las órdenes: las últimas `turns`, mientras no pasen `minutes` sin
+    hablar. Solo en esta sesión de la app (no se guarda en disco)."""
+
+    def __init__(self, turns: int = 6, minutes: float = 5, clock=time.monotonic):
+        self.turns, self.minutes, self.clock = turns, minutes, clock
+        self._items: list[Turn] = []
+
+    def items(self) -> list[Turn]:
+        if self._items and self.clock() - self._items[-1].when > self.minutes * 60:
+            self._items = []                          # mucho rato callado: se empieza de cero
+        return list(self._items)
+
+    def add(self, text: str, action: Action, result: str, ok: bool) -> None:
+        if self.turns <= 0:
+            return
+        self.items()
+        self._items.append(Turn(text.strip()[:300], action, result, ok, self.clock()))
+        del self._items[:-self.turns]
+
+    def clear(self) -> None:
+        self._items = []
+
+    def __len__(self) -> int:
+        return len(self.items())
+
+    def last_action(self) -> Action | None:
+        """La última orden que hizo algo (no las respuestas ni las que fallaron)."""
+        for t in reversed(self.items()):
+            if t.ok and t.action.kind != "reply":
+                return t.action
+        return None
+
+    def last_app(self) -> App | None:
+        """La última app abierta (o traída al frente) que sigue sin cerrar."""
+        for t in reversed(self.items()):
+            if t.action.kind == "close_app" and t.ok:
+                return None
+            if t.action.kind == "open_app" and t.ok and t.action.app:
+                return t.action.app
+        return None
+
+    def messages(self) -> list[dict]:
+        """El historial como mensajes de chat para el modelo (en el mismo JSON que responde)."""
+        out = []
+        for t in self.items():
+            out.append({"role": "user", "content": t.text})
+            out.append({"role": "assistant", "content": json.dumps(
+                action_json(t.action, t.result), ensure_ascii=False)})
+        return out
+
+
+def action_json(a: Action, result: str) -> dict:
+    """Una acción hecha, en el formato del esquema del modelo; reply = lo que pasó."""
+    kind = {"open_url": "open_site", "reply": "none", "blender": "open_app"}.get(a.kind, a.kind)
+    if a.kind in ("open_app", "close_app"):
+        target = a.app.name if a.app else a.label
+    elif a.kind in ("open_url", "search", "blender"):
+        target = a.label
+    else:
+        target = a.target
+    return {"action": kind, "target": target, "query": a.query, "reply": result}
+
+
 class CommandEngine:
     def __init__(self, cfg: dict | None = None, index: AppIndex | None = None,
                  runner: Runner | None = None):
@@ -503,8 +595,11 @@ class CommandEngine:
         ccfg.setdefault("enabled", True)
         ccfg.setdefault("sites", {})
         ccfg.setdefault("search", DEFAULT_SEARCH)
+        ccfg.setdefault("memory_turns", 6)
+        ccfg.setdefault("memory_minutes", 5)
         self.index = index or AppIndex()
         self.runner = runner or Runner()
+        self.memory = CommandMemory(int(ccfg["memory_turns"]), float(ccfg["memory_minutes"]))
 
     # --------------------------------------------------------- datos
     @property
@@ -648,6 +743,25 @@ class CommandEngine:
             return Action("close_app", app=app, label=app.name)
         return None
 
+    def plan_followup(self, text: str) -> Action | None:
+        """Referencias a lo de antes que se resuelven sin modelo: «otra vez», «ciérrala».
+        None si no es una de ellas o no hay nada a lo que referirse."""
+        if not self.ccfg.get("enabled", True):
+            return None
+        t = clean_command(text)
+        if REPEAT_RE.match(t):
+            last = self.memory.last_action()
+            if last:
+                return Action(last.kind, target=last.target, query=last.query, app=last.app,
+                              url=last.url, label=last.label, explicit=last.explicit,
+                              source="memory")
+            return None
+        if CLOSE_IT_RE.match(t):
+            app = self.memory.last_app()
+            if app:
+                return Action("close_app", app=app, label=app.name, source="memory")
+        return None
+
     def _site(self, key: str) -> Action:
         s = self.sites()[key]
         return Action("open_url", url=s["url"], label=s["name"])
@@ -705,19 +819,28 @@ class CommandEngine:
             "- open_site: target = clave de un sitio de la lista.\n"
             "- search: target = clave de un sitio, query = lo que hay que buscar "
             f"(música → {MUSIC_SITE}).\n"
-            "- media: target = play | pause | toggle | next | previous.\n"
+            "- media: target = play | pause | toggle | next | previous | restart (la canción "
+            "desde el principio).\n"
             "- volume: target = up | down | mute | unmute o un número 0-100.\n"
             "- close_app: target = nombre EXACTO de una app de la lista.\n"
-            "- none: no es ninguna de estas (borrar o mover archivos, preguntas, "
-            "cualquier otra cosa). reply = una frase corta para el usuario.\n"
+            "- none: no es ninguna de estas (borrar o mover archivos, cualquier otra "
+            "cosa). reply = una frase corta para el usuario. Si es una pregunta rápida "
+            "(una cuenta, un dato sencillo), reply = la respuesta, corta.\n"
+            "Antes van las últimas órdenes de esta conversación, con lo que se hizo y "
+            "cómo salió (en reply). Úsalas para entender referencias: «otra vez», "
+            "«ciérrala», «súbelo más», «y ahora divídelo entre dos» (sobre el resultado "
+            "anterior). Si la orden no depende de lo anterior, ignóralo.\n"
             "No inventes apps ni sitios. reply: frase corta en español de España de lo "
             "que vas a hacer.\n"
             f"Sitios: {sites}\nApps instaladas: {apps}")
 
     def plan_with_model(self, text: str, url: str, sampling: dict | None = None,
-                        timeout: float = 60) -> Action:
-        body = {"messages": [{"role": "system", "content": self.model_prompt()},
-                             {"role": "user", "content": text.strip()[:500]}],
+                        timeout: float = 60, history: list[dict] | None = None) -> Action:
+        """history: mensajes de las órdenes anteriores (por defecto, los de la memoria)."""
+        if history is None:
+            history = self.memory.messages()
+        body = {"messages": [{"role": "system", "content": self.model_prompt()}] + history +
+                            [{"role": "user", "content": text.strip()[:500]}],
                 "temperature": 0.2, "top_p": 0.9, "max_tokens": 160,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "response_format": {"type": "json_schema", "json_schema": {
@@ -778,7 +901,8 @@ class CommandEngine:
             a = self._search(key, query)
             a.source = "model"
             return a
-        if kind == "media" and target in ("play", "pause", "toggle", "next", "previous"):
+        if kind == "media" and target in ("play", "pause", "toggle", "next", "previous",
+                                          "restart"):
             return Action("media", target=target, source="model")
         if kind == "volume":
             if target in ("up", "down", "mute", "unmute"):
@@ -881,15 +1005,16 @@ class CommandEngine:
         if not self.runner.which("playerctl"):
             return Result(False, "Para controlar la música hace falta playerctl "
                                  "(sudo apt install playerctl).")
-        cmd = {"toggle": "play-pause"}.get(what, what)
-        rc, out = self.runner.run(["playerctl", cmd])
+        cmd = {"toggle": ["play-pause"], "restart": ["position", "0"]}.get(what, [what])
+        rc, out = self.runner.run(["playerctl"] + cmd)
         if rc != 0:
             if "No players" in out or "no players" in out.lower():
                 return Result(False, "No hay nada reproduciéndose.")
             return Result(False, f"playerctl: {out.strip()[:120]}")
         return Result(True, {"play": "Reanudando.", "pause": "En pausa.",
                              "toggle": "Hecho.", "next": "Siguiente.",
-                             "previous": "Anterior."}.get(what, "Hecho."))
+                             "previous": "Anterior.",
+                             "restart": "Desde el principio."}.get(what, "Hecho."))
 
     def volume(self, what: str) -> Result:
         sink_w, sink_p = "@DEFAULT_AUDIO_SINK@", "@DEFAULT_SINK@"
