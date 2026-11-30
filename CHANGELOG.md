@@ -2,6 +2,20 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.26
+- **Abrir carpetas** desde Órdenes: «abre Descargas», «abre mis documentos», «abre las fotos», «abre la carpeta personal», «abre la papelera». Con el explorador de archivos por defecto.
+  - Carpetas de usuario del sistema (`~/.config/user-dirs.dirs`) con sus nombres en español e inglés, las del asistente de archivos, las de trabajo de Blender y las de `commands.folders` en `config.json`.
+  - Con «carpeta» delante, también una subcarpeta de la carpeta personal por su nombre, con tolerancia a errores de dictado («abre la carpeta proyectos»).
+  - Una app que se llama exactamente igual tiene prioridad («abre Música»); «abre la carpeta música» abre la carpeta.
+- **Temporizadores y alarmas**: «pon un temporizador de 10 minutos», «temporizador de 5 minutos para la pasta», «avísame en una hora y media», «pon una alarma a las 7 menos cuarto», «despiértame mañana a las 7» (`nm_timers.py`).
+  - Números con letras y fracciones («veinticinco minutos», «minuto y medio», «tres cuartos de hora») y horas en español («a las seis y media de la tarde», «a mediodía», «a las 12 de la noche», «pasado mañana a las 10»). Sin «de la tarde» se toma la próxima vez que llegue esa hora.
+- **Recordatorios**: «recuérdame en media hora sacar la pizza», «recuérdame a las 18:30 llamar a casa», «recuérdame que mañana a las 9 tengo que enviar el informe». El texto se guarda como lo dijiste, con tildes.
+- **Consultar y cancelar**: «¿cuánto queda?», «¿qué recordatorios tengo?», «cancela el temporizador», «cancela el de la pasta», «cancela todos». Con varios pendientes y sin decir cuál, los enumera y pregunta.
+- **Aviso**: línea ⏰ en Órdenes, notificación del escritorio que no se va sola, sonido del sistema (`pw-play`/`paplay`) y voz si se pidió hablando (o con *Leer siempre*). Cuenta atrás de los pendientes en la pestaña y botón **⏹ Cancelar todos**.
+- **Se guardan en disco** (`~/.config/local-ai-manager/timers.json`, permisos 600): lo que vence con la app cerrada se avisa al abrirla; con el equipo en suspensión suena al volver. Máximo 50 pendientes y una semana. `--do` con la app cerrada no los pone (no quedaría nadie para avisar) y lo dice.
+- Modelo de respaldo: tres acciones nuevas en su lista cerrada (`open_folder`, `timer`, `timers`), con la fecha y la hora actuales en el prompt; el código valida carpetas, duraciones y horas.
+- Pruebas: el `HOME` de las pruebas de órdenes es una carpeta temporal (las carpetas de usuario nunca son las de verdad).
+
 ### 1.25
 - **Órdenes con memoria**: la pestaña Órdenes recuerda las últimas órdenes (6) y lo que pasó con cada una, mientras no pasen 5 minutos sin hablar. Solo en memoria, mientras la app está abierta; 🧹 las olvida. Se cambia con `commands.memory_turns` y `commands.memory_minutes` en `config.json` (`memory_turns: 0` la desactiva).
   - Sin modelo: «otra vez», «repítelo», «de nuevo», «otra más» repiten la última orden que funcionó (salen con «(lo de antes)»). «Ciérrala», «ciérralo», «cierra eso» cierran la última app abierta.

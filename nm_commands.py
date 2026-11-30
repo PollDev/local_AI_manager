@@ -12,6 +12,11 @@ YouTube Music», «pausa la música», «sube el volumen», «cierra la calculad
 - Memoria corta: las últimas órdenes (y lo que pasó) se recuerdan unos minutos. Así
   «otra vez», «ciérrala» o «y ahora divídelo entre dos» se entienden. Las referencias
   claras se resuelven por reglas; el resto, el modelo con el historial delante.
+- Carpetas: «abre Descargas», «abre la carpeta de documentos», «abre la papelera» (carpetas
+  XDG, las del asistente y las de Blender, y por nombre las de la carpeta personal).
+- Temporizadores y recordatorios: «pon un temporizador de 10 minutos», «recuérdame en media
+  hora sacar la pizza», «despiértame mañana a las 7», «¿cuánto queda?», «cancela el
+  temporizador». Los guarda un TimerStore (nm_timers) y avisa la pestaña Órdenes.
 - Las webs se abren en el navegador por defecto (xdg-settings). Si ya está abierto, la
   página sale en una pestaña nueva de su ventana (así funcionan Chromium, Brave y
   Firefox al recibir una URL) y se trae la ventana al frente.
@@ -20,6 +25,8 @@ Sin Qt: se usa desde la pestaña Órdenes, desde las pestañas de asistente y de
 `local-ai-manager --do "…"`.
 """
 import configparser
+import dataclasses
+import datetime as dt
 import difflib
 import json
 import os
@@ -35,6 +42,9 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from nm_timers import (MAX_SECONDS, TimerStore, find_clock, find_duration, fmt_clock,
+                       fmt_duration, strip_day_words, words_to_numbers)
 
 # ============================================================ sitios
 # clave → {name, url, search (opcional, {q}), aliases}
@@ -94,11 +104,32 @@ ARTICLES = ("el programa", "la aplicacion", "la app", "el", "la", "los", "las", 
 DEFAULT_ROLES = {
     "browser": ["navegador", "navegador web", "el navegador", "internet", "browser"],
     "files": ["explorador de archivos", "gestor de archivos", "archivos", "explorador",
-              "carpeta personal", "mis archivos", "nemo"],
+              "mis archivos", "nemo"],
     "text": ["editor de texto", "editor de textos", "bloc de notas", "editor"],
     "terminal": ["terminal", "consola", "la terminal", "una terminal"],
 }
 ROLE_MIME = {"files": "inode/directory", "text": "text/plain"}
+
+# carpetas de usuario (xdg-user-dirs) y cómo se dicen
+FOLDER_ALIASES = {
+    "DOWNLOAD": ["descargas", "mis descargas", "downloads"],
+    "DOCUMENTS": ["documentos", "mis documentos", "documents"],
+    "PICTURES": ["imagenes", "mis imagenes", "fotos", "mis fotos", "pictures"],
+    "MUSIC": ["musica", "mi musica", "music"],
+    "VIDEOS": ["videos", "mis videos"],
+    "DESKTOP": ["escritorio", "desktop"],
+    "TEMPLATES": ["plantillas", "templates"],
+    "PUBLICSHARE": ["publico", "carpeta publica", "public"],
+}
+HOME_ALIASES = ["carpeta personal", "mi carpeta personal", "mi carpeta", "carpeta de usuario",
+                "carpeta del usuario", "carpeta principal", "home", "inicio"]
+TRASH_ALIASES = ["papelera", "papelera de reciclaje", "la papelera"]
+TRASH_URI = "trash:///"
+
+# sonidos de aviso (el primero que exista)
+ALARM_SOUNDS = ["/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga",
+                "/usr/share/sounds/freedesktop/stereo/complete.oga",
+                "/usr/share/sounds/freedesktop/stereo/bell.oga"]
 
 # lanzadores que no dicen qué programa es (para deducir la clase de ventana)
 WRAPPERS = {"env", "sh", "bash", "flatpak", "snap", "gtk-launch", "gio", "exo-open"}
@@ -171,6 +202,42 @@ def find_domain(raw: str) -> str | None:
         return None
     d = m.group(1)
     return d if d.startswith("http") else "https://" + d
+
+
+def restore_words(raw: str, phrase: str) -> str:
+    """Devuelve `phrase` (normalizada) con las palabras como se escribieron en `raw`
+    (tildes, eñes, mayúsculas): «llamar a mama» → «llamar a mamá»."""
+    orig = re.findall(r"[^\W_]+", raw or "")
+    norm = [normalize(w) for w in orig]
+    out, i = [], 0
+    for w in phrase.split():
+        j = next((k for k in range(i, len(norm)) if norm[k] == w), None)
+        if j is None:
+            out.append(w)
+        else:
+            out.append(orig[j])
+            i = j + 1
+    return " ".join(out)
+
+
+def xdg_user_dirs() -> dict[str, str]:
+    """Las carpetas de usuario de ~/.config/user-dirs.dirs (DOWNLOAD → /home/…/Descargas).
+    Las que apuntan a la carpeta personal están desactivadas y no cuentan."""
+    home = Path.home()
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    out = {}
+    try:
+        text = (base / "user-dirs.dirs").read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        m = re.match(r'\s*XDG_(\w+)_DIR="(.*)"\s*$', line)
+        if not m:
+            continue
+        path = m.group(2).replace("$HOME", str(home))
+        if path.startswith("/") and Path(path).resolve() != home.resolve():
+            out[m.group(1)] = path
+    return out
 
 
 # ============================================================ apps (.desktop)
@@ -451,12 +518,18 @@ class Action:
     new: bool = False           # «abre otra terminal»: no reutilizar la ventana
     explicit: bool = True       # búsqueda con sitio o «música» dicho (no «busca X» a secas)
     source: str = "rules"       # rules | model | memory
+    path: str = ""              # open_folder: la carpeta
+    seconds: int = 0            # timer: duración (0 = a una hora: `due`)
+    due: float = 0.0            # timer a una hora (epoch)
+    voice: bool = False         # se pidió hablando (el aviso se dirá en voz alta)
 
     def describe(self) -> str:
         return {"open_app": f"abrir {self.label}", "open_url": f"abrir {self.label}",
                 "search": f"buscar «{self.query}» en {self.label}",
                 "media": f"música: {self.target}", "volume": f"volumen: {self.target}",
                 "close_app": f"cerrar {self.label}", "blender": "abrir Blender",
+                "open_folder": f"abrir la carpeta {self.label}",
+                "timer": f"poner {self.label}", "timers": f"temporizadores: {self.target}",
                 "reply": self.label}.get(self.kind, self.kind)
 
 
@@ -503,6 +576,40 @@ VOLUME_RULES = [
 ]
 VOLUME_SET_RE = re.compile(r"^(?:pon\s+)?(?:el\s+)?(?:volumen|sonido)\s+(?:al|a|en)\s+"
                            r"(\d{1,3})(?:\s*(?:por ciento|%))?$")
+
+FOLDER_WORD_RE = re.compile(r"^(?:carpeta|directorio)(?:\s+(?:de|del))?\s+(.+)$")
+
+# temporizadores y recordatorios
+TIMER_RE = re.compile(r"^(?:(?:pon(?:me|nos)?|crea(?:me)?|activa(?:me)?|inicia(?:me)?|"
+                      r"programa(?:me)?|empieza|arranca|quiero)\s+)?(?:un|una|el|la|1)?\s*"
+                      r"(temporizador|cuenta atras|alarma|timer)\b\s*(.*)$")
+REMIND_RE = re.compile(r"^(recuerdame|recordarme|recuerda me|acuerdame|avisame|despiertame|"
+                       r"me recuerdas|me avisas|haz que me acuerde de|que me recuerdes|"
+                       r"que me avises)\s+(.+)$")
+TIMER_NOUN = (r"(temporizador(?:es)?|alarmas?|recordatorios?|cuentas? atras|avisos?)")
+
+
+def noun_kind(noun: str) -> str:
+    """«temporizadores» → timer, «recordatorio» → reminder, «avisos» → (todos)."""
+    if noun.startswith("recordatorio"):
+        return "reminder"
+    return "timer" if noun.startswith(("temporizador", "alarma", "cuenta")) else ""
+
+LIST_RE = re.compile(r"^(?:que|cuales|cuantos|cuantas)\s+" + TIMER_NOUN +
+                     r"\s+(?:tengo|hay|quedan)(?:\s+puest[oa]s)?$|"
+                     r"^(?:tengo|hay)\s+(?:algun|alguna|algunos|algunas)?\s*" + TIMER_NOUN +
+                     r"(?:\s+puest[oa]s?)?$|^(?:mis|lista(?:me)?(?:\s+(?:los|las|mis))?|"
+                     r"dime(?:\s+(?:los|las|mis))?|ensename(?:\s+(?:los|las|mis))?)\s+" +
+                     TIMER_NOUN + r"$")
+REMAIN_RE = re.compile(r"^(?:cuanto|cuanto tiempo)\s+(?:le\s+)?(?:queda|falta)n?"
+                       r"(?:\s+(?:al|del|para el|para la|a la|de la|para|en el)\s+(.+))?$")
+CANCEL_VERB = (r"(?:cancela|cancelar|quita|quitar|borra|borrar|elimina|eliminar|anula|anular|"
+               r"apaga|para|deten|olvida)(?:me|lo|la)?")
+CANCEL_RE = re.compile(r"^" + CANCEL_VERB + r"\s+(?:(todos|todas)\s+)?(?:el|la|los|las|mi|"
+                       r"mis|ese|esa)?\s*" + TIMER_NOUN +
+                       r"(?:\s+(?:de|del|para|de la|para la|que|a la|a las)\s+(.+))?$")
+CANCEL_REF_RE = re.compile(r"^" + CANCEL_VERB + r"\s+(?:el|la)\s+(?:de|del|para)\s+(.+)$")
+LABEL_EDGE_RE = re.compile(r"^(?:que|de|para|y|por|a|en|dentro de)\s+|\s+(?:y|de|para|en)$")
 
 
 # ============================================================ memoria
@@ -575,13 +682,20 @@ class CommandMemory:
         return out
 
 
+def _cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
 def action_json(a: Action, result: str) -> dict:
     """Una acción hecha, en el formato del esquema del modelo; reply = lo que pasó."""
     kind = {"open_url": "open_site", "reply": "none", "blender": "open_app"}.get(a.kind, a.kind)
     if a.kind in ("open_app", "close_app"):
         target = a.app.name if a.app else a.label
-    elif a.kind in ("open_url", "search", "blender"):
+    elif a.kind in ("open_url", "search", "blender", "open_folder"):
         target = a.label
+    elif a.kind == "timer":
+        target = str(a.seconds) if a.seconds else \
+            dt.datetime.fromtimestamp(a.due).strftime("%Y-%m-%d %H:%M")
     else:
         target = a.target
     return {"action": kind, "target": target, "query": a.query, "reply": result}
@@ -589,7 +703,9 @@ def action_json(a: Action, result: str) -> dict:
 
 class CommandEngine:
     def __init__(self, cfg: dict | None = None, index: AppIndex | None = None,
-                 runner: Runner | None = None):
+                 runner: Runner | None = None, timers: TimerStore | None = None):
+        """timers: dónde se guardan los temporizadores. None (p. ej. `--do` con la app
+        cerrada): no se pueden poner, porque nadie quedaría para avisar."""
         self.cfg = cfg if cfg is not None else {}
         ccfg = self.cfg.setdefault("commands", {})
         ccfg.setdefault("enabled", True)
@@ -600,6 +716,8 @@ class CommandEngine:
         self.index = index or AppIndex()
         self.runner = runner or Runner()
         self.memory = CommandMemory(int(ccfg["memory_turns"]), float(ccfg["memory_minutes"]))
+        self.timers = timers
+        self.now = dt.datetime.now                  # las pruebas lo sustituyen
 
     # --------------------------------------------------------- datos
     @property
@@ -671,6 +789,132 @@ class CommandEngine:
                 return role
         return None
 
+    def folders(self) -> list[dict]:
+        """Carpetas que se pueden abrir por su nombre: name, path, aliases (normalizados)."""
+        out, seen = [], set()
+
+        def add(name, path, aliases):
+            key = path.rstrip("/") or path
+            if key in seen:
+                return
+            seen.add(key)
+            al = {normalize(a) for a in aliases} | {normalize(name)}
+            out.append({"name": name, "path": path, "aliases": sorted(a for a in al if a)})
+
+        home = str(Path.home())
+        add("Carpeta personal", home, HOME_ALIASES)
+        add("Papelera", TRASH_URI, TRASH_ALIASES)
+        for key, path in xdg_user_dirs().items():
+            add(Path(path).name, path, FOLDER_ALIASES.get(key, []))
+        extra = [f.get("path", "") for f in self.cfg.get("assistant", {}).get("folders", [])
+                 if isinstance(f, dict)] + list(self.cfg.get("blender", {}).get("work_dirs", []))
+        for path in extra:
+            if isinstance(path, str) and path.startswith("/"):
+                add(Path(path).name, path, [])
+        for alias, path in (self.ccfg.get("folders") or {}).items():
+            if isinstance(path, str) and path.startswith("/"):
+                add(alias, os.path.expanduser(path), [alias])
+        return out
+
+    def find_folder(self, target: str, explicit: bool = False) -> dict | None:
+        """La carpeta de la que se habla. Con «carpeta …» dicho (`explicit`), también una
+        subcarpeta de la carpeta personal por su nombre («la carpeta proyectos»)."""
+        t = normalize(target)
+        if not t:
+            return None
+        folders = self.folders()
+        for f in folders:
+            if t in f["aliases"]:
+                return f
+        if not explicit:
+            return None
+        best, ratio = None, 0.0
+        for f in folders:
+            for a in f["aliases"]:
+                r = difflib.SequenceMatcher(None, t, a).ratio()
+                if r > ratio:
+                    best, ratio = f, r
+        if ratio >= 0.86:
+            return best
+        try:
+            subs = [p for p in Path.home().iterdir() if p.is_dir() and not p.name.startswith(".")]
+        except OSError:
+            subs = []
+        best, ratio = None, 0.0
+        for p in subs:
+            r = 1.0 if normalize(p.name) == t else \
+                difflib.SequenceMatcher(None, t, normalize(p.name)).ratio()
+            if r > ratio:
+                best, ratio = p, r
+        if best and ratio >= 0.86:
+            return {"name": best.name, "path": str(best), "aliases": [normalize(best.name)]}
+        return None
+
+    def _folder(self, f: dict) -> Action:
+        return Action("open_folder", path=f["path"], label=f["name"])
+
+    # --------------------------------------------------------- temporizadores
+    def _timer(self, rest: str, raw: str, reminder: bool) -> Action:
+        """«de 10 minutos para la pasta», «en media hora sacar la pizza», «a las 7»."""
+        t = words_to_numbers(rest)
+        now = self.now()
+        d = find_duration(t)
+        c = find_clock(t, now)
+        seconds, due = 0, 0.0
+        if d and (not c or d[1] < c[1]):
+            seconds, (_, a, b) = d[0], d
+            left = re.sub(r"(?:\ben|dentro de|durante|de|por)\s*$", "", t[:a])
+            label = left + " " + t[b:]
+        elif c:
+            due, (_, a, b) = c[0], c
+            label = strip_day_words(t[:a] + " " + t[b:])
+        elif not reminder and re.fullmatch(r"(?:de\s+)?(\d+)", t.strip()):
+            seconds, label = int(re.search(r"\d+", t).group(0)) * 60, ""      # «de 10»
+        else:
+            return Action("reply", label=(
+                "¿Cuándo te lo recuerdo? Por ejemplo: «recuérdame en 20 minutos…» o «…a las "
+                "18:30»." if reminder else
+                "¿De cuánto? Por ejemplo: «pon un temporizador de 10 minutos»."))
+        label = " ".join(label.split())
+        prev = None
+        while label != prev:
+            prev, label = label, LABEL_EDGE_RE.sub("", label).strip()
+        label = restore_words(raw, label)
+        if seconds > MAX_SECONDS or (due and due - now.timestamp() > MAX_SECONDS):
+            return Action("reply", label="Como mucho, una semana.")
+        kind = "reminder" if reminder and label else "timer"
+        if seconds:
+            what = ("recordatorio en " if kind == "reminder" else "temporizador de ") + \
+                fmt_duration(seconds)
+        else:
+            what = ("recordatorio" if kind == "reminder" else "alarma") + " " + \
+                fmt_clock(due, now.timestamp())
+        return Action("timer", target=kind, seconds=seconds, due=due, query=label, label=what)
+
+    def _timers_query(self, t: str) -> Action | None:
+        """¿Qué hay pendiente?, ¿cuánto queda?, cancela… None si no es una de estas."""
+        has = bool(self.timers and self.timers.items)
+        m = LIST_RE.match(t)
+        if m:
+            noun = next((g for g in m.groups() if g), "")
+            return Action("timers", target="list", label=noun_kind(noun))
+        m = REMAIN_RE.match(t)
+        if m:
+            spec = m.group(1) or ""
+            if spec and not (has and self.timers.match(normalize(spec))):
+                return None                       # «cuánto falta para Navidad»: no es nuestro
+            return Action("timers", target="list", query=spec)
+        m = CANCEL_RE.match(t)
+        if m:
+            every, noun, spec = m.group(1), m.group(2), m.group(3) or ""
+            plural = noun.split()[0].endswith("s")
+            return Action("timers", target="cancel_all" if every or (plural and not spec)
+                          else "cancel", query=spec, label=noun_kind(noun))
+        m = CANCEL_REF_RE.match(t)
+        if m and has and self.timers.match(normalize(m.group(1))):
+            return Action("timers", target="cancel", query=m.group(1))
+        return None
+
     # --------------------------------------------------------- reglas
     def plan(self, text: str) -> Action | None:
         """Camino rápido, sin modelo. None si no es (claramente) una orden."""
@@ -682,6 +926,15 @@ class CommandEngine:
         t = clean_command(text)
         if not t:
             return None
+        m = TIMER_RE.match(t)
+        if m:
+            return self._timer(m.group(2), raw, reminder=False)
+        m = REMIND_RE.match(t)
+        if m:
+            return self._timer(m.group(2), raw, reminder=m.group(1) != "despiertame")
+        a = self._timers_query(t)
+        if a:
+            return a
         for rx, what in MEDIA_RULES:
             if rx.match(t):
                 return Action("media", target=what)
@@ -752,9 +1005,7 @@ class CommandEngine:
         if REPEAT_RE.match(t):
             last = self.memory.last_action()
             if last:
-                return Action(last.kind, target=last.target, query=last.query, app=last.app,
-                              url=last.url, label=last.label, explicit=last.explicit,
-                              source="memory")
+                return dataclasses.replace(last, source="memory", voice=False)
             return None
         if CLOSE_IT_RE.match(t):
             app = self.memory.last_app()
@@ -780,6 +1031,14 @@ class CommandEngine:
         target = strip_articles(target)
         if not target:
             return None
+        f = self.find_folder(target)
+        if f is None:
+            m = FOLDER_WORD_RE.match(target)
+            if m:                                  # «la carpeta de X»: solo carpetas
+                f = self.find_folder(strip_articles(m.group(1)), explicit=True)
+                return self._folder(f) if f else None
+        elif self.index.match(target)[1] < 100:    # una app que se llama así tiene prioridad
+            return self._folder(f)
         site = self.find_site(target)
         if site:
             return self._site(site)
@@ -802,7 +1061,8 @@ class CommandEngine:
     def model_schema(self) -> dict:
         return {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["open_app", "open_site", "search", "media",
-                                                  "volume", "close_app", "none"]},
+                                                  "volume", "close_app", "open_folder",
+                                                  "timer", "timers", "none"]},
             "target": {"type": "string"},
             "query": {"type": "string"},
             "reply": {"type": "string"}},
@@ -811,6 +1071,8 @@ class CommandEngine:
     def model_prompt(self) -> str:
         sites = ", ".join(f"{k} ({s['name']})" for k, s in self.sites().items())
         apps = "; ".join(self.index.names()[:250])
+        folders = "; ".join(f["name"] for f in self.folders())
+        now = self.now().strftime("%A %d/%m/%Y %H:%M")
         return (
             "Conviertes la petición del usuario (español de España, puede venir de un "
             "dictado con errores) en UNA acción para su PC con Linux. Responde solo JSON.\n"
@@ -823,6 +1085,13 @@ class CommandEngine:
             "desde el principio).\n"
             "- volume: target = up | down | mute | unmute o un número 0-100.\n"
             "- close_app: target = nombre EXACTO de una app de la lista.\n"
+            "- open_folder: target = nombre de una carpeta de la lista.\n"
+            "- timer: temporizador, alarma o recordatorio. target = duración en segundos "
+            "(«10 minutos» → 600) o una hora «HH:MM» de 24 h, con «mañana » delante si es "
+            f"mañana (ahora son las {now}). query = lo que hay que recordar (vacío para un "
+            "temporizador sin más).\n"
+            "- timers: target = list (qué hay pendiente, cuánto queda) | cancel | "
+            "cancel_all; query = cuál («la pasta», «10 minutos»).\n"
             "- none: no es ninguna de estas (borrar o mover archivos, cualquier otra "
             "cosa). reply = una frase corta para el usuario. Si es una pregunta rápida "
             "(una cuenta, un dato sencillo), reply = la respuesta, corta.\n"
@@ -832,7 +1101,7 @@ class CommandEngine:
             "anterior). Si la orden no depende de lo anterior, ignóralo.\n"
             "No inventes apps ni sitios. reply: frase corta en español de España de lo "
             "que vas a hacer.\n"
-            f"Sitios: {sites}\nApps instaladas: {apps}")
+            f"Sitios: {sites}\nCarpetas: {folders}\nApps instaladas: {apps}")
 
     def plan_with_model(self, text: str, url: str, sampling: dict | None = None,
                         timeout: float = 60, history: list[dict] | None = None) -> Action:
@@ -901,6 +1170,33 @@ class CommandEngine:
             a = self._search(key, query)
             a.source = "model"
             return a
+        if kind == "open_folder":
+            f = self.find_folder(strip_articles(normalize(target)), explicit=True)
+            if not f:
+                return Action("reply", label=f"No encuentro la carpeta «{target}».",
+                              source="model")
+            a = self._folder(f)
+            a.source = "model"
+            return a
+        if kind == "timer":
+            t = normalize(target)
+            if t.isdigit() and 0 < int(t) <= MAX_SECONDS:
+                a = Action("timer", target="reminder" if query else "timer",
+                           seconds=int(t), query=query[:200],
+                           label=f"temporizador de {fmt_duration(int(t))}", source="model")
+                return a
+            m = re.fullmatch(r"(?:(pasado manana|manana)\s+)?(\d{1,2})\s+(\d{2})", t)
+            if m:
+                c = find_clock(f"{m.group(1) or ''} a las {m.group(2)} {m.group(3)}".strip(),
+                               self.now())
+                if c:
+                    kind2 = "reminder" if query else "timer"
+                    what = ("recordatorio " if query else "alarma ") + fmt_clock(c[0])
+                    return Action("timer", target=kind2, due=c[0], query=query[:200],
+                                  label=what, source="model")
+            return no
+        if kind == "timers" and target in ("list", "cancel", "cancel_all"):
+            return Action("timers", target=target, query=query[:100], source="model")
         if kind == "media" and target in ("play", "pause", "toggle", "next", "previous",
                                           "restart"):
             return Action("media", target=target, source="model")
@@ -980,7 +1276,95 @@ class CommandEngine:
             return Result(True, f"Cerrando {a.app.name}" + (f" ({n} ventanas)." if n > 1 else "."))
         if a.kind == "blender":
             return Result(False, "Blender se abre desde la pestaña Asistente de Blender.")
+        if a.kind == "open_folder":
+            return self.open_folder(a.path, a.label)
+        if a.kind == "timer":
+            return self.add_timer(a)
+        if a.kind == "timers":
+            return self.timers_action(a)
         return Result(False, "Orden desconocida.")
+
+    # --------------------------------------------------------- carpetas
+    def open_folder(self, path: str, label: str) -> Result:
+        if path != TRASH_URI and not Path(path).is_dir():
+            return Result(False, f"La carpeta {label} no existe ({path}).")
+        app = self.default_app("files")
+        if app:
+            self.launch(app, [path])
+        else:
+            self.runner.spawn(["xdg-open", path])
+        return Result(True, f"Abriendo {label}.")
+
+    # --------------------------------------------------------- temporizadores
+    NO_TIMERS = ("Los temporizadores y recordatorios necesitan Local AI Manager abierto "
+                 "(es quien avisa): ábrelo y vuelve a pedírmelo.")
+
+    def add_timer(self, a: Action) -> Result:
+        if self.timers is None:
+            return Result(False, self.NO_TIMERS)
+        now = time.time()
+        due = now + a.seconds if a.seconds else a.due
+        if due <= now:
+            return Result(False, "Esa hora ya ha pasado.")
+        try:
+            t = self.timers.add(a.target, due, a.query, a.seconds, a.voice)
+        except ValueError as e:
+            return Result(False, f"No puedo poner más: {e}.")
+        at = fmt_clock(due, now)
+        if t.kind == "reminder":
+            return Result(True, f"Te lo recordaré {at}: {t.label}.")
+        if t.seconds:
+            msg = f"Temporizador de {fmt_duration(t.seconds)} en marcha (termina {at})"
+        else:
+            msg = f"Alarma puesta para {at}"
+        return Result(True, msg + (f": {t.label}." if t.label else "."))
+
+    def timers_action(self, a: Action) -> Result:
+        if self.timers is None:
+            return Result(False, self.NO_TIMERS)
+        kind = a.label if a.label in ("timer", "reminder") else ""
+        what = {"timer": "temporizadores ni alarmas", "reminder": "recordatorios"}.get(
+            kind, "temporizadores ni recordatorios")
+        pending = self.timers.pending(kind)
+        if not pending:
+            return Result(True, f"No tienes {what} pendientes.")
+        now = time.time()
+        if a.target == "list":
+            items = self.timers.match(normalize(a.query), kind) if a.query else pending
+            if not items:
+                return Result(False, "No encuentro ese temporizador.")
+            if len(items) == 1:
+                return Result(True, _cap(items[0].describe(now)) + ".")
+            return Result(True, f"Tienes {len(items)}: " +
+                          "; ".join(t.describe(now) for t in items) + ".")
+        if a.target == "cancel_all":
+            items = self.timers.match(normalize(a.query), kind) if a.query else pending
+            self.timers.remove(items)
+            return Result(True, f"Cancelado{'s' if len(items) > 1 else ''}: " +
+                          ", ".join(t.title() for t in items) + ".")
+        items = self.timers.match(normalize(a.query), kind) if a.query else pending
+        if not items:
+            return Result(False, "No encuentro ese temporizador.")
+        if len(items) > 1:
+            return Result(True, f"Tienes {len(items)}: " +
+                          "; ".join(t.describe(now) for t in items) +
+                          ". Dime cuál («cancela el de …») o «cancela todos».")
+        self.timers.remove(items)
+        return Result(True, f"Cancelado: {items[0].title()}.")
+
+    def ring(self, t, late: bool = False) -> str:
+        """Avisa de un temporizador o recordatorio que ha vencido: notificación del
+        escritorio y sonido. Devuelve el mensaje (la pestaña lo pone en el chat y lo lee)."""
+        msg = t.done_message(late)
+        if self.runner.which("notify-send"):
+            self.runner.spawn(["notify-send", "-u", "critical", "-a", "Local AI Manager",
+                               "-i", "appointment-soon", "⏰ " + t.title(), msg])
+        if not late:
+            sound = next((p for p in ALARM_SOUNDS if os.path.isfile(p)), None)
+            player = next((p for p in ("pw-play", "paplay") if self.runner.which(p)), None)
+            if sound and player:
+                self.runner.spawn([player, sound])
+        return msg
 
     def open_url(self, url: str, label: str) -> Result:
         if not url.startswith(("https://", "http://")):

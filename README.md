@@ -1,6 +1,6 @@
 # Local AI Manager
 
-Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (optimizada para **NVIDIA Nemotron** y **Qwen**, y compatible con cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen».
+Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (optimizada para **NVIDIA Nemotron** y **Qwen**, y compatible con cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen», «abre Descargas», «pon un temporizador de 10 minutos», «recuérdame a las 18:30 llamar a casa».
 
 Internet solo hace falta para la instalación y para descargar el motor y los modelos. Después todo funciona sin conexión.
 
@@ -90,10 +90,16 @@ Tener un asistente de IA propio, privado y local que:
   - **Volumen**: «sube/baja el volumen», «silencia», «activa el sonido», «volumen al 30» (`wpctl` o `pactl`, sin pasar del 100 %).
   - **Cerrar**: «cierra la calculadora» (cierre normal con `wmctrl`: si hay algo sin guardar, la app pregunta).
   - «Abre Blender» usa el botón **Abrir Blender** de su pestaña (aislado si lo tienes activado).
+  - **Carpetas**: «abre Descargas», «abre mis documentos», «abre las fotos», «abre la carpeta personal», «abre la papelera». Se abren con tu explorador de archivos por defecto. Valen las carpetas de usuario del sistema (`xdg-user-dirs`, con sus nombres en español e inglés), las del asistente de archivos, las de trabajo de Blender y las tuyas en `commands.folders` de `config.json` (`{"renders": "/ruta/a/renders"}`). Diciendo «carpeta», también cualquier carpeta de tu carpeta personal por su nombre («abre la carpeta proyectos»). Si una app se llama exactamente igual («Música»), se abre la app; «la carpeta música» abre la carpeta.
+  - **Temporizadores y alarmas**: «pon un temporizador de 10 minutos», «temporizador de 5 minutos para la pasta», «cuenta atrás de 30 segundos», «avísame en una hora y media», «pon una alarma a las 7 menos cuarto», «despiértame mañana a las 7». Entiende los números con letras («veinticinco minutos», «minuto y medio», «un cuarto de hora») y las horas en español («a las seis y media de la tarde», «a mediodía», «pasado mañana a las 10»); sin «de la tarde», la próxima vez que llegue esa hora.
+  - **Recordatorios**: «recuérdame en media hora sacar la pizza», «recuérdame a las 18:30 llamar a casa», «recuérdame que mañana a las 9 tengo que enviar el informe».
+  - **Consultar y cancelar**: «¿cuánto queda?», «¿qué recordatorios tengo?», «cancela el temporizador», «cancela el de la pasta», «cancela todos los temporizadores». Si hay varios y no dices cuál, te los dice y pregunta.
+  - Al vencer: línea ⏰ en la pestaña, **notificación del escritorio** (`notify-send`, de las que no se van solas), un sonido del tema del sistema (`pw-play` o `paplay`) y, si lo pediste hablando (o con *Leer siempre*), en voz alta con Piper. Debajo de la barra superior se ve la cuenta atrás de los pendientes y **⏹ Cancelar todos**.
+  - Se guardan en `~/.config/local-ai-manager/timers.json` (permisos 600), así que sobreviven a cerrar la app: lo que vence con la app cerrada se avisa al abrirla («Mientras la app estaba cerrada venció…»). Con el equipo en suspensión suena al volver. Como mucho 50 pendientes y una semana. Con `--do` y la app cerrada no se pueden poner (no quedaría nadie para avisar).
 - **Navegador por defecto**: las webs se abren en el que tengas definido en el sistema (Brave, Firefox, Chrome…). Si ya está abierto, la página sale en una **pestaña nueva de su ventana** (se le pasa la URL al propio navegador, nunca con `--new-window`) y se trae la ventana al frente. Si no hay navegador por defecto, `xdg-open`.
 - **Memoria corta**: recuerda las últimas órdenes (6) y cómo salieron, mientras no pasen 5 minutos sin hablar; solo mientras la app está abierta, y 🧹 las olvida. «Otra vez» / «repítelo» repite la última orden que funcionó y «ciérrala» / «cierra eso» cierra la última app abierta, sin modelo. El modelo recibe el historial, así que entiende referencias más libres («y ahora divídelo entre dos» tras una cuenta). Se ajusta con `commands.memory_turns` y `commands.memory_minutes` en `config.json` (`memory_turns: 0` la desactiva).
 - **Camino rápido sin modelo**: reglas en español que quitan cortesías y relleno («oye», «por favor», «¿puedes…?», «y ahora…», «a ver…»). Responde al instante, también con el servidor parado.
-- **Modelo de respaldo**: si la frase no encaja y el servidor está listo, el modelo elige **una** acción de una lista cerrada (abrir app, abrir sitio, buscar, música, volumen, cerrar o «ninguna») con un esquema JSON. El código lo vuelve a comprobar: solo apps instaladas y sitios de la lista, nunca comandos ni URL inventadas. Lo que no es una orden se lo dice en una frase («eso pídeselo al asistente de archivos»), y una pregunta rápida («¿cuánto es 24 más 25?») la contesta; esas respuestas salen con 💬.
+- **Modelo de respaldo**: si la frase no encaja y el servidor está listo, el modelo elige **una** acción de una lista cerrada (abrir app, abrir sitio, buscar, música, volumen, cerrar, abrir carpeta, temporizador o recordatorio, consultar o cancelar temporizadores, o «ninguna») con un esquema JSON. El código lo vuelve a comprobar: solo apps instaladas y sitios de la lista, nunca comandos ni URL inventadas. Lo que no es una orden se lo dice en una frase («eso pídeselo al asistente de archivos»), y una pregunta rápida («¿cuánto es 24 más 25?») la contesta; esas respuestas salen con 💬.
 - **En las pestañas de asistente** (casilla **⚡ Órdenes rápidas**): lo que es claramente una orden se ejecuta al momento y sale en el chat con ⚡; lo demás va al asistente como siempre. No se cogen frases con archivos o rutas («abre rig.py», «abre ~/Descargas») ni búsquedas sin sitio («busca fotos de perros»), que siguen siendo del asistente.
 - **Voz**: 🎤 en la pestaña, **manos libres** (🎧: di las órdenes sin pulsar nada; se ejecutan al terminar de hablar) y el atajo de voz. Su estado («Te escucho», «Transcribiendo…») se ve en la propia pestaña. La voz se configura en la pestaña Voz. La respuesta se lee con Piper según «Cuándo leer».
 - **Atajos de teclado**: `local-ai-manager --do "pon YouTube Music"`. Con la app abierta se envía a la pestaña Órdenes; con la app cerrada se ejecuta directamente (reglas, y el modelo si el servidor está en marcha) y el resultado sale por la terminal.
@@ -250,6 +256,8 @@ nm_voice_tab.py       Pestaña Voz: modelos, voz, cuándo leer, atajo y pruebas.
 nm_commands.py        Órdenes rápidas: apps .desktop, navegador por defecto, sitios, música,
                       volumen, reglas en español y modelo de respaldo. Sin Qt.
 nm_commands_tab.py    Pestaña Órdenes y camino rápido para las pestañas de asistente
+nm_timers.py          Temporizadores y recordatorios: duraciones y horas en español, pendientes
+                      guardados en disco. Sin Qt.
 install.sh            Instalación para el usuario actual (venv propio)
 VERSION, CHANGELOG.md Versión actual e historial de cambios
 tools/release.sh      Genera el zip de instalación desde una etiqueta de git
@@ -332,7 +340,7 @@ Con la app cerrada. Quita siempre el programa (app, entorno virtual, lanzador, e
 | Motor llama.cpp descargado | Sí |
 | Historial de deshacer y copias de los archivos editados | No |
 | Puntos de restauración de Blender | No |
-| Configuración (perfiles, carpetas, `contexto.md` y `contexto_blender.md`, clave del puente); si se queda, una instalación nueva la recupera | No |
+| Configuración (perfiles, carpetas, `contexto.md` y `contexto_blender.md`, clave del puente, temporizadores y recordatorios pendientes); si se queda, una instalación nueva la recupera | No |
 | Carpeta de modelos entera (también los de voz) | No |
 
 Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, `wmctrl`, `playerctl`, `bubblewrap`, `python3-venv`) no se tocan.
@@ -367,6 +375,7 @@ Atajos para órdenes concretas (sin hablar):
 | `~/.config/local-ai-manager/config.json` | Configuración, perfiles, args extra de cada modelo (`model_args`), carpetas permitidas, voz, motor activo y anterior |
 | `~/.config/local-ai-manager/contexto.md` | Contexto personal para los dos asistentes |
 | `~/.config/local-ai-manager/contexto_blender.md` | Contexto solo para el asistente de Blender (scripts, nombres, reglas) |
+| `~/.config/local-ai-manager/timers.json` | Temporizadores, alarmas y recordatorios pendientes (600) |
 | `~/.config/local-ai-manager/blender_bridge.json` | Puerto y clave del puente con Blender (600) |
 | `~/.local/share/local-ai-manager/local_ai_bridge.zip` | Extensión de Blender empaquetada |
 | `~/.local/bin/local-ai-manager` | Lanzador (usa el Python del entorno virtual) |
@@ -474,7 +483,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 440 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 547 + 20 con `bpy`):**
 - Carpetas y dictado: listado con carpetas y archivos por separado, solo carpetas, solo archivos, búsqueda de carpetas, símbolos dichos, nombres parecidos, `propose_mkdir` con una carpeta casi igual (y `force`), mover a una carpeta que no existe, «barra baja», «guion bajo» y «punto patch» en el dictado, resumen de resultados antiguos con los totales y sin resumir dos veces. Reproduce una conversación real que salió mal.
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
@@ -501,6 +510,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Flujo de aprobación: «sí» y variantes (y lo que no lo es), «sí» en el chat aplica el plan y un script fallido vuelve al modelo con el traceback, «sí» sin nada pendiente va al modelo; operadores inexistentes rechazados al proponer (con parecidos) y sin comprobar si Blender no está conectado. Con `bpy`: `ops_exist`, `blender_api` sin distinguir mayúsculas y sin clases de operadores entre los parecidos.
 - Documentación de Blender: búsqueda en el manual y en la API, lectura de un resultado entero, consultas solo con palabras vacías, ámbito no válido, identificadores (atributo dentro de una clase, método de `mathutils`, página recortada, listado de `bpy.types.*` recortado, inexistentes), sin `docutils` y la herramienta `blender_docs`. Con `bpy`: elección del área para las capturas.
 - Órdenes rápidas (con `.desktop` de prueba y un ejecutor simulado): índice con prioridad de XDG y apps ocultas, Exec con códigos de campo y flatpak (`@@u`), abrir apps por nombre en español e inglés, genérico y errores de dictado, apps por defecto (navegador, editor de texto, archivos, terminal), «otra terminal», webs y dominios dictados («github punto com»), búsquedas (YouTube Music, YouTube, Google), música, volumen (wpctl y pactl), cerrar, sitios propios (y rechazo de los que no son http/https), frases que no son órdenes (archivos, rutas, tareas del asistente); memoria (repetir la última orden que funcionó, «ciérrala» con la última app abierta, límite de órdenes, caducidad, desactivada, historial al modelo en su mismo JSON, 🧹 olvidar), repetir la canción y relleno de conversación («ahora ponme…»); **pestaña nueva con el navegador abierto** (sin `--new-window` y trayendo la ventana al frente), abrirlo si está cerrado, `xdg-open` sin navegador por defecto, app abierta traída al frente; respuestas del modelo validadas (apps o sitios inventados, comandos, JSON roto) y petición con esquema; en la ventana: la pestaña de archivos ejecuta las órdenes y pasa lo demás, voz hacia Órdenes, «abre Blender», orden por el modelo, `--talk` según la pestaña y `--do`.
+- Carpetas y temporizadores: duraciones (números con letras, «y media», «cuarto de hora», partes seguidas y separadas) y horas («de la tarde», «menos cuarto», mediodía, medianoche, «mañana», «pasado mañana», la próxima vez que llega, horas imposibles); temporizadores, alarmas y recordatorios con su texto (tildes conservadas), lo que no lo es («cuánto falta para Navidad», «para la música»), sin duración, más de una semana; poner, consultar, cancelar uno, varios (pregunta cuál) y todos; hora pasada, `--do` con la app cerrada, «otra vez»; notificación y sonido (y sin sonido si venció con la app cerrada); almacén en disco (permisos 600, numeración, archivo roto o con datos raros, límite de 50) y búsqueda por texto, duración y hora; modelo (segundos, «HH:MM», «mañana», valores no válidos, carpetas); carpetas XDG con un HOME falso (alias en español, desactivadas, papelera, las del asistente y de Blender, `commands.folders`, subcarpetas por nombre, app con el mismo nombre, carpeta que ya no existe); en la ventana: aviso con voz, vencidos con la app cerrada, cuenta atrás y cancelar todos.
 - Versiones: `VERSION` en la app y `--version`; `tools/release.sh` en un repo temporal (zip con `local_AI_manager/` y sin `tools/` ni archivos de git, etiqueta, versión repetida, cambios sin confirmar, falta la sección en `CHANGELOG.md`, `VERSION` no válida).
 - Cambio de nombre: migración de configuración y datos (motor conservado, venv y app fuera, rutas reescritas en `config.json` y `undo.json`, segunda vez sin efecto), no pisa carpetas nuevas, no mueve los datos si se ejecuta desde ellos, puente antiguo `nemotron_bridge` retirado al instalar, nombres nuevos del puente. A mano: instalador en un HOME con una instalación antigua (migración, venv nuevo, redirección `nemotron-manager`, menú antiguo retirado).
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
@@ -522,7 +532,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 ```
 
 **Pendiente de probar en hardware real:**
-- **Órdenes rápidas en un escritorio real**: que `xdg-settings` devuelva el navegador por defecto, la pestaña nueva en la ventana abierta y traerla al frente con `wmctrl` (Cinnamon puede marcarla como «pide atención» en vez de subirla), `playerctl` con YouTube Music en un navegador Chromium, los nombres de las apps de Linux Mint (Calculadora, Editor de textos…) y el modelo de respaldo con Nemotron y Qwen.
+- **Órdenes rápidas en un escritorio real**: que `xdg-settings` devuelva el navegador por defecto, la pestaña nueva en la ventana abierta y traerla al frente con `wmctrl` (Cinnamon puede marcarla como «pide atención» en vez de subirla), `playerctl` con YouTube Music en un navegador Chromium, los nombres de las apps de Linux Mint (Calculadora, Editor de textos…) y el modelo de respaldo con Nemotron y Qwen. Temporizadores: que la notificación de Cinnamon se quede hasta cerrarla, el sonido con `pw-play` y abrir carpetas con Nemo.
 - **Blender aislado en Linux Mint 22 con NVIDIA**: el perfil de AppArmor, la GPU NVIDIA dentro de `bwrap` (si fallara, puede hacer falta el `/proc` del sistema), X11, abrir y guardar en las carpetas permitidas, y el modo autónomo con una tarea real de rigging.
 - **Blender 5.2 con interfaz**: capturas por área y `clean=true` (`render.opengl` necesita pantalla), instalar desde la app en un directorio de scripts propio, autoconexión al abrir, `screenshot_area` para `blender_look` (sin pantalla no se puede probar), operadores que dependen de la vista 3D, Ctrl+Z tras un script, y lo bien que escribe `bpy` el modelo local con rigs reales.
 - **Visión real**: Qwen3.5 4B/9B con su `mmproj` en GPU de 6 y 8 GB (VRAM, segundos por imagen, acierto con animales), que el motor actual acepte `response_format` con imágenes y que `/props` informe de `modalities`. Hay avisos de que en `llama-server` la codificación de imágenes puede ir muy lenta con proyectores BF16: por eso se prefiere F16.
@@ -536,7 +546,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.25** (las órdenes rápidas tienen memoria: «otra vez», «ciérrala», «repite la canción»).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.26** (órdenes para abrir carpetas, temporizadores, alarmas y recordatorios).
 
 ## Desarrollo y versiones
 
@@ -591,7 +601,7 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [ ] Probar la visión real y ajustar el tamaño de imagen (768 px) según velocidad y acierto.
 - [x] Desinstalador (`local-ai-manager --uninstall`).
 - [ ] Órdenes: reproducir una canción concreta (hoy abre la búsqueda; haría falta automatizar el navegador).
-- [ ] Órdenes: abrir carpetas («abre Descargas»), temporizadores y recordatorios.
+- [x] Órdenes: abrir carpetas («abre Descargas»), temporizadores y recordatorios.
 - [ ] Palabra de activación local (openWakeWord) para las órdenes sin pulsar nada.
 
 ---

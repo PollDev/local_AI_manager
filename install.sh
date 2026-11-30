@@ -137,7 +137,7 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
     fi
 
     if [[ -d "$CONFIG_DIR" ]]; then
-        echo "→ Configuración: perfiles, carpetas, tu contexto.md y la clave del puente"
+        echo "→ Configuración: perfiles, carpetas, tu contexto.md, la clave del puente y los recordatorios"
         echo "  ($CONFIG_DIR). Si la dejas, una instalación nueva la recupera."
         if ask_no "¿Quitarla?"; then remove "$CONFIG_DIR"; fi
     fi

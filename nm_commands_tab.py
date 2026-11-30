@@ -8,23 +8,36 @@ Pestaña Órdenes: órdenes rápidas estilo Siri (abrir apps y webs, música, vo
 - Voz: el botón 🎤, manos libres (🎧) y el atajo de voz (desde Servidor u Órdenes)
   mandan lo dicho aquí. Desde las pestañas de asistente, lo que es claramente una orden
   se ejecuta al momento y lo demás va al asistente.
+- Temporizadores y recordatorios: se comprueban cada segundo; al vencer, línea ⏰ en el
+  chat, notificación del escritorio, sonido y (si se pidieron hablando o con «Leer
+  siempre») en voz alta. Se guardan en timers.json: lo que vence con la app cerrada se
+  avisa al abrirla.
 - `local-ai-manager --do "pon YouTube Music"` para atajos de teclado.
 """
 import html
 import json
 import shutil
+import time
 import urllib.error
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                                QTextBrowser, QVBoxLayout, QWidget)
 
+import nm_common
 from nm_common import save_config
 from nm_commands import CommandEngine, looks_like_file
+from nm_timers import TimerStore, fmt_left
+
 
 TOOLS_HINT = {"wmctrl": "traer ventanas al frente y cerrarlas",
               "playerctl": "pausar, reanudar y cambiar de canción"}
+
+
+def timers_path():
+    """Junto a config.json: con la configuración se conserva o se borra al desinstalar."""
+    return nm_common.CONFIG_PATH.parent / "timers.json"
 
 
 def missing_tools() -> list[str]:
@@ -83,13 +96,19 @@ class CommandsTab(QWidget):
         super().__init__()
         self.win = win
         self.cfg = win.cfg
-        self.engine = CommandEngine(self.cfg)
+        self.engine = CommandEngine(self.cfg, timers=TimerStore(timers_path()))
         self.worker = None
         self._pending_voice = False
         self._pending_speaker = None
         self._pending_text = ""
+        self._started = time.time()        # lo vencido antes: la app estaba cerrada
         self._build_ui()
         self.refresh_info()
+        self.timer_clock = QTimer(self)
+        self.timer_clock.setInterval(1000)
+        self.timer_clock.timeout.connect(self.check_timers)
+        self.timer_clock.start()
+        QTimer.singleShot(0, self.check_timers)
 
     # ------------------------------------------------------------ UI
     def _build_ui(self):
@@ -120,6 +139,15 @@ class CommandsTab(QWidget):
         top.addWidget(sites_btn)
         top.addWidget(reload_btn)
         lay.addLayout(top)
+        trow = QHBoxLayout()
+        self.timers_lbl = QLabel()
+        self.timers_lbl.setToolTip("Temporizadores y recordatorios pendientes.\n«¿Cuánto "
+                                   "queda?», «cancela el temporizador», «cancela todos».")
+        self.timers_cancel = QPushButton("⏹ Cancelar todos")
+        self.timers_cancel.clicked.connect(self._cancel_all)
+        trow.addWidget(self.timers_lbl, 1)
+        trow.addWidget(self.timers_cancel)
+        lay.addLayout(trow)
         self.warn = QLabel()
         self.warn.setStyleSheet("color:#d9a400")
         self.warn.setWordWrap(True)
@@ -131,7 +159,9 @@ class CommandsTab(QWidget):
             "<p style='color:#888'><i>Ejemplos: «abre la calculadora», «abre el editor de "
             "texto», «pon YouTube Music», «busca lofi en YouTube Music», «ponme música de "
             "Queen», «pausa la música», «siguiente canción», «sube el volumen», «volumen al "
-            "30», «cierra la calculadora», «abre github punto com».<br>Si no es una orden que "
+            "30», «cierra la calculadora», «abre github punto com», «abre Descargas», «pon un "
+            "temporizador de 10 minutos», «recuérdame en media hora sacar la pizza», "
+            "«despiértame mañana a las 7», «¿cuánto queda?».<br>Si no es una orden que "
             "conozca y el servidor está listo, decide el modelo (solo entre estas acciones)."
             "<br>Se acuerda de las últimas órdenes: «otra vez», «ciérrala», «repite la "
             "canción»."
@@ -185,6 +215,44 @@ class CommandsTab(QWidget):
         self.talk_btn.setEnabled(bool(talk and talk.isEnabled()))
         self.hf_btn.setEnabled(bool(talk and talk.isEnabled()))
 
+    # ------------------------------------------------------------ temporizadores
+    def check_timers(self):
+        """Avisa de lo que ha vencido y pone al día la cuenta atrás."""
+        store = self.engine.timers
+        now = time.time()
+        for t in store.pop_due(now):
+            late = t.due < self._started - 5      # con el equipo en suspensión, sí suena
+            msg = self.engine.ring(t, late)
+            self._line("⏰", msg, "#d9a400" if late else "")
+            if not late:
+                self._say(msg, t.voice)
+        self.update_timers_label(now)
+
+    def update_timers_label(self, now: float | None = None):
+        pending = self.engine.timers.pending()
+        self.timers_lbl.setVisible(bool(pending))
+        self.timers_cancel.setVisible(bool(pending))
+        if not pending:
+            return
+        now = time.time() if now is None else now
+        parts = []
+        for t in pending[:4]:
+            name = t.label or ("temporizador" if t.seconds else "alarma")
+            left = t.due - now
+            when = fmt_left(left) if left < 24 * 3600 else time.strftime(
+                "%d/%m %H:%M", time.localtime(t.due))
+            parts.append(f"{name} {when}")
+        more = f" · y {len(pending) - 4} más" if len(pending) > 4 else ""
+        self.timers_lbl.setText("⏳ " + " · ".join(parts) + more)
+
+    def _cancel_all(self):
+        pending = self.engine.timers.pending()
+        if pending:
+            self.engine.timers.remove(pending)
+            self._line("⏹", f"Cancelados {len(pending)} temporizadores y recordatorios."
+                       if len(pending) > 1 else f"Cancelado: {pending[0].title()}.", "#888")
+        self.update_timers_label()
+
     def forget(self):
         self.engine.memory.clear()
         self._line("🧹", "Olvido las órdenes anteriores.", "#888")
@@ -224,8 +292,11 @@ class CommandsTab(QWidget):
             msg = "Abriendo Blender."
             ok = True
         else:
+            action.voice = voice
             r = self.engine.execute(action)
             msg, ok = r.message, r.ok
+            if action.kind in ("timer", "timers"):
+                self.update_timers_label()
         tag = {"model": " (modelo)", "memory": " (lo de antes)"}.get(action.source, "")
         if action.kind == "reply":                   # respuesta del modelo: no es un error
             self._line("💬", msg + tag)

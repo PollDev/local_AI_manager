@@ -102,7 +102,11 @@ class FakeRunner(nc.Runner):
 
 
 @pytest.fixture
-def engine(tmp_path):
+def engine(tmp_path, monkeypatch):
+    home = tmp_path / "home"                  # carpetas de usuario: nunca las de verdad
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     user, system = tmp_path / "user", tmp_path / "sys"
     user.mkdir()
     system.mkdir()
