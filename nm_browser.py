@@ -149,6 +149,28 @@ def needs_update() -> bool:
         return True
 
 
+def ext_version() -> str:
+    """Versión de la extensión que trae esta app."""
+    try:
+        return str(json.loads((EXT_SRC / "manifest.json").read_text(encoding="utf-8"))["version"])
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def refresh_extension(link: "BrowserLink") -> str:
+    """Si la extensión conectada es de otra versión, le pide que se recargue (desde la 1.1
+    sabe hacerlo). Devuelve «» si está al día, «reloading» o «outdated» (hay que recargarla
+    a mano una vez)."""
+    info = link.hello()
+    if not info or info.get("version") == ext_version():
+        return ""
+    try:
+        link.call("reload", timeout=3)
+        return "reloading"
+    except (BrowserError, OSError):
+        return "outdated"
+
+
 def uninstall_paths() -> list[Path]:
     """Lo que deja la instalación: manifiestos, lanzador y copia de la extensión."""
     out = [d / "NativeMessagingHosts" / f"{HOST_NAME}.json" for _, d in chromium_dirs()]

@@ -307,16 +307,22 @@ class CommandsTab(QWidget):
         self.engine.index.load(force=force)
         br = self.engine.default_app("browser")
         try:
+            state = nm_browser.refresh_extension(self.engine.browser) \
+                if isinstance(self.engine.browser, nm_browser.BrowserLink) else ""
             link = self.engine.browser.hello()
         except OSError:
-            link = None
+            link, state = None, ""
         self.info.setText(f"Navegador por defecto: {br.name if br else '— (se usará xdg-open)'}"
                           f" · {len(self.engine.index.apps)} apps" +
                           (f" · 🌐 {link.get('browser')} conectado" if link else ""))
         miss = missing_tools()
-        self.warn.setText("Para " + " y ".join(TOOLS_HINT[t] for t in miss) +
-                          " hace falta: sudo apt install " + " ".join(miss) if miss else "")
-        self.warn.setVisible(bool(miss))
+        warn = ("Para " + " y ".join(TOOLS_HINT[t] for t in miss) +
+                " hace falta: sudo apt install " + " ".join(miss)) if miss else ""
+        if state == "outdated":
+            from nm_commands import OUTDATED_EXT
+            warn = (warn + "\n" if warn else "") + "🌐 " + OUTDATED_EXT
+        self.warn.setText(warn)
+        self.warn.setVisible(bool(warn))
         talk = getattr(self.win.assistant, "talk_btn", None)
         self.talk_btn.setEnabled(bool(talk and talk.isEnabled()))
         self.hf_btn.setEnabled(bool(talk and talk.isEnabled()))

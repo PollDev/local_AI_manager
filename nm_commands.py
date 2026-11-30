@@ -575,6 +575,32 @@ MEDIA_RULES = [
                 r"^(?:cancion|tema|pista)\s+anterior$|^vuelve a la (?:cancion )?anterior$"),
      "previous"),
 ]
+# verbos de música que el dictado deforma («renadua» → reanuda)
+MEDIA_VERBS = ("reanuda", "continua", "pausa", "siguiente", "anterior", "reproduce",
+               "sigue", "para")
+
+
+def fix_media_verb(t: str) -> str:
+    """Corrige la primera palabra si se parece mucho a un verbo de música."""
+    first, _, rest = t.partition(" ")
+    if len(first) < 5 or first in MEDIA_VERBS:
+        return t
+    for v in MEDIA_VERBS:                       # letras cambiadas de sitio: «renadua»
+        if sorted(first) == sorted(v) and first[0] == v[0]:
+            return (v + " " + rest).strip()
+    best = max(MEDIA_VERBS, key=lambda v: difflib.SequenceMatcher(None, first, v).ratio())
+    if difflib.SequenceMatcher(None, first, best).ratio() >= 0.8:
+        return (best + " " + rest).strip()
+    return t
+
+
+# el modelo a veces «contesta» lo que haría en vez de elegir la acción: «Pausando la música»
+REPLY_AS_MEDIA = [(re.compile(r"^(?:reanudando|reproduciendo|continuando|poniendo|dando al play|"
+                              r"le doy al play|reanudo|reproduzco|continuo)\b"), "play"),
+                  (re.compile(r"^(?:pausando|parando|deteniendo|pauso|paro)\b"), "pause"),
+                  (re.compile(r"^(?:pasando a la siguiente|siguiente|paso a la siguiente)\b"),
+                   "next")]
+
 # «… en YouTube Music», «… que está puesta en YouTube», «… de la pestaña de YouTube»:
 # la orden de música es para esa pestaña (se quita para reconocer la orden)
 MEDIA_SITE_RE = re.compile(r"\s+(?:(?:que|lo que)\s+(?:esta|tengo|hay)\s+(?:puesta?s?|puesto|"
@@ -753,6 +779,17 @@ class CommandMemory:
             out.append({"role": "assistant", "content": json.dumps(
                 action_json(t.action, t.result), ensure_ascii=False)})
         return out
+
+
+OUTDATED_EXT = ("La extensión del navegador es de una versión anterior de la app: recárgala "
+                "una vez con ⟳ en brave://extensions (o chrome://extensions). Las próximas "
+                "veces se recargará sola.")
+
+
+def browser_error(e: Exception, where: str) -> str:
+    if "desconocid" in str(e):                    # la extensión no conoce esa orden: es vieja
+        return OUTDATED_EXT
+    return f"No he podido en {where}: {e}."
 
 
 def _short(s: str, n: int = 45) -> str:
@@ -1060,6 +1097,7 @@ class CommandEngine:
             return Action("media", target="play", query=obj_site(m.group(1)))
         m = MEDIA_SITE_RE.search(t)
         bare, site = (t[:m.start()].strip(), obj_site(m.group(1))) if m else (t, "")
+        bare = fix_media_verb(bare)
         for rx, what in MEDIA_RULES:
             if rx.match(bare):
                 return Action("media", target=what, query=site)
@@ -1139,6 +1177,21 @@ class CommandEngine:
             app = self.memory.last_app()
             if app:
                 return Action("close_app", app=app, label=app.name, source="memory")
+        # «la música la tengo en YouTube Music», «no, en YouTube»: la orden de música de
+        # antes (aunque saliera mal), en ese sitio
+        m = re.search(r"\b(youtube music|youtube)$", t)
+        if m and len(t.split()) <= 10 and not self.plan(text):
+            for turn in reversed(self.memory.items()[-3:]):
+                a = turn.action
+                if a.kind in ("media", "player") and a.target != "now_playing":
+                    return Action(a.kind, target=a.target, query=obj_site(m.group(1)),
+                                  value=a.value, source="memory")
+                if a.kind == "reply":                # el modelo dijo «Reproduciendo…»
+                    what = next((w for rx, w in REPLY_AS_MEDIA
+                                 if rx.match(normalize(a.label))), None)
+                    if what:
+                        return Action("media", target=what, query=obj_site(m.group(1)),
+                                      source="memory")
         return None
 
     def _site(self, key: str) -> Action:
@@ -1241,6 +1294,19 @@ class CommandEngine:
             "anterior). Si la orden no depende de lo anterior, ignóralo.\n"
             "No inventes apps ni sitios. reply: frase corta en español de España de lo "
             "que vas a hacer.\n"
+            "Si la petición es una de estas acciones, elígela: none es solo para lo que no "
+            "lo es. Nunca contestes con none diciendo que lo haces («Pausando la música»): "
+            "con none no se hace nada.\n"
+            "Ejemplos:\n"
+            "«reanuda la música» → {\"action\":\"media\",\"target\":\"play\",\"query\":\"\"}\n"
+            "«pausa YouTube» → {\"action\":\"media\",\"target\":\"pause\",\"query\":\"youtube\"}\n"
+            "«la música la tengo en YouTube Music» (tras pedir que siga) → "
+            "{\"action\":\"media\",\"target\":\"play\",\"query\":\"youtube_music\"}\n"
+            "«no se oye nada» → {\"action\":\"media\",\"target\":\"play\",\"query\":\"\"}\n"
+            "«ponme algo de Queen» → {\"action\":\"play\",\"target\":\"youtube_music\","
+            "\"query\":\"Queen\"}\n"
+            "«¿qué canción es?» → {\"action\":\"player\",\"target\":\"now_playing\","
+            "\"query\":\"\"}\n"
             f"Sitios: {sites}\nCarpetas: {folders}\nApps instaladas: {apps}")
 
     def plan_with_model(self, text: str, url: str, sampling: dict | None = None,
@@ -1287,6 +1353,13 @@ class CommandEngine:
         query = str(d.get("query", "")).strip()
         reply = " ".join(str(d.get("reply", "")).split())[:200]
         no = Action("reply", label=reply or "No sé hacer eso como orden rápida.", source="model")
+        if kind == "none" and reply:              # dice que lo hace, pero no ha elegido nada
+            r = normalize(reply)
+            for rx, what in REPLY_AS_MEDIA:
+                if rx.match(r):
+                    mm = re.search(r"\b(youtube music|youtube)\b", r)
+                    return Action("media", target=what, source="model",
+                                  query=obj_site(mm.group(1)) if mm else "")
         sites = self.sites()
         if kind == "open_app" or kind == "close_app":
             if "blender" in normalize(target).split() and kind == "open_app":
@@ -1620,7 +1693,7 @@ class CommandEngine:
             r = self.browser.call("player", {"tabId": t["id"], "action": a.target,
                                              "value": a.value or None})
         except BrowserError as e:
-            return Result(False, f"No he podido en {site}: {e}.")
+            return Result(False, browser_error(e, site))
         title = r.get("title") or site
         if a.target.startswith("volume"):
             return Result(True, f"Volumen de {site} al {r.get('volume')} %.")
@@ -1658,7 +1731,7 @@ class CommandEngine:
                     if t.get("audible") and site_of(t) and t["id"] not in {x["id"] for x in targets}:
                         self.browser.call("player", {"tabId": t["id"], "action": "pause"})
         except BrowserError as e:
-            return Result(False, f"No he podido en {SITE_NAMES[site_of(targets[0])]}: {e}.")
+            return Result(False, browser_error(e, SITE_NAMES[site_of(targets[0])]))
         name = SITE_NAMES[site_of(targets[0])]
         title = f"«{r['title']}»" if r.get("title") else name
         msg = {"play": f"Reanudando {title} en {name}.", "pause": f"En pausa ({name}).",

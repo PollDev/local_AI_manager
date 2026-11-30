@@ -513,3 +513,62 @@ def test_modelo_media_con_sitio(eng):
                                           "query": "spotify", "reply": ""}))
     assert a.query == ""
     assert "query = youtube_music" in eng.model_prompt()
+
+
+# ----------------------------------------------------------------- lo que salió mal (2)
+def test_dictado_deformado(eng):
+    a = eng.plan("Renadúa la música.")
+    assert (a.kind, a.target) == ("media", "play")
+    assert eng.plan("paussa la música").target == "pause"
+    assert eng.plan("siguente canción").target == "next"
+    assert eng.plan("abre la calculadora").kind == "open_app"        # no corrige lo demás
+    assert eng.plan("sube el volumen").kind == "volume"
+
+
+def test_modelo_que_contesta_en_vez_de_actuar(eng):
+    for reply, what in [("Pausando la música.", "pause"), ("Reproduciendo la música.", "play"),
+                        ("Reanudando la música en YouTube Music.", "play")]:
+        a = eng.action_from_model(json.dumps({"action": "none", "target": "", "query": "",
+                                              "reply": reply}))
+        assert (a.kind, a.target) == ("media", what)
+    a = eng.action_from_model(json.dumps({"action": "none", "target": "", "query": "",
+                                          "reply": "Reanudando en YouTube Music."}))
+    assert a.query == "youtube_music"
+    a = eng.action_from_model(json.dumps({"action": "none", "target": "", "query": "",
+                                          "reply": "Eso pídeselo al asistente de archivos."}))
+    assert a.kind == "reply"
+    assert "Nunca contestes con none" in eng.model_prompt()
+
+
+def test_la_musica_la_tengo_en_youtube_music(eng):
+    eng.memory.add("reanuda la música", nc.Action("media", target="play"), "Reanudando.", True)
+    a = eng.plan_followup("La música la tengo en YouTube Music.")
+    assert (a.kind, a.target, a.query) == ("media", "play", "youtube_music")
+    eng.memory.clear()                                   # tras una respuesta del modelo
+    eng.memory.add("renadua", nc.Action("reply", label="Reproduciendo la música."), "x", False)
+    a = eng.plan_followup("no, en youtube music")
+    assert (a.kind, a.target, a.query) == ("media", "play", "youtube_music")
+    eng.memory.clear()
+    assert eng.plan_followup("la música la tengo en youtube music") is None   # nada antes
+
+
+def test_extension_vieja(eng):
+    eng.browser.replies["player"] = {"error": "acción desconocida: play"}
+    r = eng.execute(eng.plan("dale a play"))
+    assert not r.ok and "recárgala" in r.message and "⟳" in r.message
+
+
+def test_extension_se_recarga_sola(tmp_path):
+    asked = []
+
+    def answer(m):
+        asked.append(m["cmd"])
+        return {"done": True}
+
+    e = FakeExtension(tmp_path / "run", answer=answer).start()      # dice versión 1.0
+    link = nb.BrowserLink(tmp_path / "run")
+    assert nb.ext_version() == "1.1"
+    assert nb.refresh_extension(link) == "reloading" and asked == ["reload"]
+    e.host.info["version"] = "1.1"
+    assert nb.refresh_extension(link) == "" and asked == ["reload"]
+    e.close()

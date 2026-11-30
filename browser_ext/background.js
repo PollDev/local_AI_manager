@@ -115,6 +115,12 @@ async function runInPage(tabId, func, args) {
 const HANDLERS = {
   hello: async () => ({browser: browserName(), version: chrome.runtime.getManifest().version}),
 
+  // la app ha copiado una versión nueva de la extensión: volver a cargarla desde el disco
+  reload: async () => {
+    setTimeout(() => chrome.runtime.reload(), 300);
+    return {done: true};
+  },
+
   tabs: async () => {
     const win = await chrome.windows.getLastFocused().catch(() => null);
     const tabs = await chrome.tabs.query({});

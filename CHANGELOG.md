@@ -2,6 +2,13 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.27.2
+- **La extensión del navegador se recarga sola**: al abrir la app (o con ⟳ Apps), si la extensión que tiene cargada el navegador es de otra versión, se le pide que se recargue desde el disco. Funciona desde esta versión de la extensión (1.1); la anterior hay que recargarla a mano **una vez** (⟳ en `brave://extensions`), y la barra de Órdenes lo avisa. Antes, una extensión vieja respondía «acción desconocida: play».
+  - Una orden que la extensión no conoce dice que hay que recargarla, en vez de dar el error tal cual.
+- **El modelo ya no «contesta» en vez de actuar**: el prompt lleva ejemplos de órdenes de música y le prohíbe responder con `none` diciendo que lo hace. Si aun así contesta «Pausando la música» o «Reproduciendo la música» sin acción, se convierte en la acción de música (con el sitio si lo dice).
+- **Dictado**: los verbos de música deformados se corrigen antes de las reglas («Renadúa la música» → reanuda, «paussa», «siguente»).
+- **Aclaraciones**: «la música la tengo en YouTube Music» o «no, en YouTube» después de una orden de música (o de una respuesta del modelo sobre la música) repite esa orden en ese sitio, sin modelo.
+
 ### 1.27.1
 - **Play, pausa y siguiente en su pestaña**: con la extensión y YouTube o YouTube Music abiertos, «sigue», «pausa», «siguiente», «la anterior» y «repite la canción» van a la pestaña por la extensión, no a `playerctl`. `playerctl` no distingue pestañas y le daba al último reproductor del navegador: «sigue con la música de YouTube Music» reanudaba el vídeo de YouTube.
   - Se puede decir dónde: «sigue con la música que está puesta en YouTube Music», «ponme la música de YouTube Music», «dale al play en YouTube Music», «pausa YouTube», «siguiente canción en YouTube Music».
