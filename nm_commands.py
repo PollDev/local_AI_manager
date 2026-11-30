@@ -568,10 +568,12 @@ MEDIA_RULES = [
                 r"sigue reproduciendo|continua reproduciendo|sigue poniendo)"
                 r"(?:\s+(?:con|a))?(?:\s+(?:la|el|esta|este)?\s*(?:musica|cancion|"
                 r"reproduccion|video|audio))?$"), "play"),
-    (re.compile(r"^(?:la\s+)?(?:siguiente|proxima)(?:\s+(?:cancion|tema|pista|video))?$|"
+    (re.compile(r"^(?:pon(?:me)?\s+|pasa\s+a\s+|ve\s+a\s+)?(?:la\s+|el\s+)?(?:siguiente|proxima|"
+                r"proximo)(?:\s+(?:cancion|tema|pista|video))?$|"
                 r"^(?:pasa|salta|cambia)(?:\s+(?:de|la|el))?\s*(?:cancion|tema|pista)?"
                 r"(?:\s+siguiente)?$|^otra cancion$"), "next"),
-    (re.compile(r"^(?:la\s+)?(?:anterior)(?:\s+(?:cancion|tema|pista))?$|"
+    (re.compile(r"^(?:pon(?:me)?\s+|vuelve\s+a\s+)?(?:la\s+|el\s+)?(?:anterior)(?:\s+(?:cancion|"
+                r"tema|pista|video))?$|"
                 r"^(?:cancion|tema|pista)\s+anterior$|^vuelve a la (?:cancion )?anterior$"),
      "previous"),
 ]
@@ -702,8 +704,21 @@ TAB_FOCUS_RE = re.compile(r"^(?:ve|vete|pasa|pasame|cambia|cambiame|llevame|salt
                           r"(?:de\s+|del\s+)?(.+)$")
 TAB_CLOSE_RE = re.compile(r"^(?:cierra(?:me)?|quita)\s+(?:la\s+|las\s+|esta\s+|esa\s+)?"
                           r"(pestanas?|tabs?)(?:\s+(?:de|del)\s+(.+))?$")
-TAB_LIST_RE = re.compile(r"^(?:que|cuales|cuantas)\s+pestanas\s+(?:tengo|hay)(?:\s+abiertas)?$|"
-                         r"^(?:lista(?:me)?|dime)\s+(?:las\s+|mis\s+)?pestanas(?:\s+abiertas)?$")
+_IN_BROWSER = (r"(?:\s+(?:abiertas?|activas?|puestas?|delante))?(?:\s+en\s+(?:el\s+)?"
+               r"(?:brave|chrome|chromium|navegador|vivaldi|edge))?(?:\s+ahora(?:\s+mismo)?)?")
+TAB_LIST_RE = re.compile(r"^(?:dime\s+)?(?:que|cuales|cuantas)\s+pestanas\s+(?:tengo|hay)" +
+                         _IN_BROWSER + "$|"
+                         r"^(?:lista(?:me)?|dime|ensename)\s+(?:las\s+|mis\s+)?pestanas" +
+                         _IN_BROWSER + "$")
+# «¿qué pestaña tengo abierta en Brave?», «¿en qué pestaña estoy?»: la que está delante
+TAB_CURRENT_RE = re.compile(r"^(?:dime\s+)?(?:que|cual|en que)\s+(?:es\s+la\s+)?pestana\s+"
+                            r"(?:tengo|hay|esta|estoy|es)" + _IN_BROWSER + "$")
+# «pon a reproducir la pestaña de …», «reproduce la pestaña de …»
+TAB_PLAY_RE = re.compile(r"^(?:(?:ve|vete|vayas|vaya|ir)\s+a\s+las\s+pestanas(?:\s+de\s+\w+)?"
+                         r"\s+y\s+)?"
+                         r"(?:pon(?:me|ga|gas)?|me pongas?|reproduce(?:me)?|dale al play a)\s+"
+                         r"(?:a reproducir\s+)?(?:la\s+)?(?:pestana|tab)\s+(?:a reproducir\s+)?"
+                         r"(?:de\s+|del\s+|que\s+)?(.+?)(?:\s+a reproducir)?$")
 SITE_NAMES = {"youtube_music": "YouTube Music", "youtube": "YouTube"}
 
 
@@ -1060,6 +1075,11 @@ class CommandEngine:
             return Action("player", target="now_playing")
         if TAB_LIST_RE.match(t):
             return Action("tab", target="list")
+        if TAB_CURRENT_RE.match(t):
+            return Action("tab", target="current")
+        m = TAB_PLAY_RE.match(t)
+        if m:
+            return Action("tab", target="play", query=m.group(1))
         m = TAB_CLOSE_RE.match(t)
         if m:
             plural = m.group(1).endswith("s")
@@ -1270,8 +1290,10 @@ class CommandEngine:
             "volumen del PC). target = volume_up | volume_down | mute | unmute | like (me "
             "gusta) | dislike | unlike (quitar el me gusta) | now_playing (qué suena) o un "
             "número 0-100 (volumen del vídeo). query = youtube_music, youtube o vacío.\n"
-            "- tab: pestañas del navegador. target = focus (ir a una) | close | close_all | "
-            "list; query = cuál («gmail», «la de youtube»; vacío = la actual).\n"
+            "- tab: pestañas del navegador. target = list (qué pestañas hay) | current (cuál "
+            "tengo delante) | focus (ir a una) | play (ir a una y ponerla a reproducir) | "
+            "close | close_all; query = cuál, con las palabras del título que diga («gmail», "
+            "«la de youtube», «el tutorial de rigging»; vacío = la actual).\n"
             "- media: seguir o parar lo que ya está puesto. target = play | pause | toggle | "
             "next | previous | restart (la canción desde el principio). query = youtube_music "
             "o youtube si dice dónde (la pestaña), si no vacío. «Sigue», «continúa», «dale "
@@ -1307,6 +1329,10 @@ class CommandEngine:
             "\"query\":\"Queen\"}\n"
             "«¿qué canción es?» → {\"action\":\"player\",\"target\":\"now_playing\","
             "\"query\":\"\"}\n"
+            "«dime qué pestaña tengo abierta» → {\"action\":\"tab\",\"target\":\"current\","
+            "\"query\":\"\"}\n"
+            "«ponme a reproducir la pestaña del vídeo de recetas» → {\"action\":\"tab\","
+            "\"target\":\"play\",\"query\":\"video de recetas\"}\n"
             f"Sitios: {sites}\nCarpetas: {folders}\nApps instaladas: {apps}")
 
     def plan_with_model(self, text: str, url: str, sampling: dict | None = None,
@@ -1424,8 +1450,9 @@ class CommandEngine:
                 return Action("player", target="volume_set", query=site,
                               value=min(100, int(target)), source="model")
             return no
-        if kind == "tab" and target in ("focus", "close", "close_all", "list"):
-            if target == "focus" and not query:
+        if kind == "tab" and target in ("focus", "play", "close", "close_all", "list",
+                                        "current"):
+            if target in ("focus", "play") and not query:
                 return no
             return Action("tab", target=target, query=query[:100], source="model")
         if kind == "timers" and target in ("list", "cancel", "cancel_all"):
@@ -1781,6 +1808,15 @@ class CommandEngine:
             more = f" y {len(names) - 8} más" if len(names) > 8 else ""
             return Result(True, f"Tienes {len(tabs)} pestaña{'s' if len(tabs) != 1 else ''}: "
                           + "; ".join(names[:8]) + more + ".")
+        if a.target == "current":
+            cur = next((t for t in tabs if t.get("active") and t.get("focused")), None) or \
+                next((t for t in tabs if t.get("active")), None)
+            if not cur:
+                return Result(True, "No tienes pestañas abiertas.")
+            extra = f" (tienes {len(tabs)} abiertas)" if len(tabs) > 1 else ""
+            sound = " Está sonando." if cur.get("audible") else ""
+            return Result(True, f"Tienes delante «{_short(cur.get('title') or cur.get('url', ''), 80)}»"
+                          f"{extra}.{sound}")
         if a.target in ("close", "close_all") and not a.query:
             cur = [t for t in tabs if t.get("active") and t.get("focused")]
             hits = cur[:1]
@@ -1793,11 +1829,24 @@ class CommandEngine:
         if not hits:
             return Result(False, f"No encuentro ninguna pestaña de «{a.query}».")
         try:
-            if a.target == "focus":
+            if a.target in ("focus", "play"):
                 t = next((t for t in hits if t.get("audible")), None) or \
                     next((t for t in hits if t.get("focused")), hits[0])
                 self.browser.call("focus", {"tabId": t["id"]})
-                return Result(True, f"Te llevo a «{_short(t.get('title', ''))}».")
+                name = _short(t.get("title", ""), 60)
+                if a.target == "focus":
+                    return Result(True, f"Te llevo a «{name}».")
+                if not site_of(t):
+                    return Result(True, f"Te llevo a «{name}» (no es de YouTube ni de YouTube "
+                                        "Music, así que no puedo darle al play).")
+                r = self.browser.call("player", {"tabId": t["id"], "action": "play"})
+                for o in tabs:                        # que no suenen dos a la vez
+                    if o.get("audible") and site_of(o) and o["id"] != t["id"]:
+                        self.browser.call("player", {"tabId": o["id"], "action": "pause"})
+                if r.get("playing") is False:
+                    return Result(False, f"Te llevo a «{name}», pero no empieza: dale tú al "
+                                         "play una vez (el navegador no deja sin tocar la página).")
+                return Result(True, f"Reproduciendo «{name}».")
             if a.target == "close" and len(hits) > 1:
                 return Result(True, f"Hay {len(hits)}: " + "; ".join(
                     _short(t.get("title", "")) for t in hits[:6]) +
@@ -1805,7 +1854,7 @@ class CommandEngine:
             for t in hits:
                 self.browser.call("close", {"tabId": t["id"]})
         except BrowserError as e:
-            return Result(False, f"El navegador dice: {e}.")
+            return Result(False, browser_error(e, "el navegador"))
         if len(hits) == 1:
             return Result(True, f"Cerrada «{_short(hits[0].get('title', ''))}».")
         return Result(True, f"Cerradas {len(hits)} pestañas.")

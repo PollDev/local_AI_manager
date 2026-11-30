@@ -303,21 +303,46 @@ def tab_for_url(tabs: list[dict], url: str) -> dict | None:
     return (focused or pick)[0]
 
 
+TAB_STOP = {"la", "el", "lo", "los", "las", "de", "del", "en", "y", "a", "al", "que", "un", "una",
+            "pestana", "pestanas", "tab", "brave", "chrome", "chromium", "navegador", "barra",
+            "punto", "reproducir"}
+
+
 def find_tabs(tabs: list[dict], spec: str, normalize) -> list[dict]:
-    """Pestañas que encajan con lo dicho («youtube», «la de gmail», «el correo»): por las
-    palabras del título y del nombre del sitio."""
-    words = [w for w in normalize(spec).split() if w not in ("la", "el", "de", "del", "pestana")]
+    """Pestañas que encajan con lo dicho («youtube», «la de gmail», «el correo», o el
+    título dictado). Primero todas las palabras tal cual; si no, por parecido: el dictado
+    deforma los títulos («la zaga de baldoria» por «la saga de Valdoria»), así que
+    cuenta cuántas palabras dichas se parecen a alguna del título."""
+    import difflib
+    words = [w for w in normalize(spec).split() if w not in TAB_STOP]
     if not words:
         return []
-    out = []
-    for t in tabs:
+
+    def hay_of(t):
         host = host_of(t.get("url", "")).removeprefix("www.")
-        hay = normalize(t.get("title", "")) + " " + normalize(host.replace(".", " ")) + " " + \
-            normalize(host.split(".")[0])
-        if all(w in hay.split() or w in hay for w in words):
-            out.append(t)
+        return normalize(t.get("title", "")) + " " + normalize(host.replace(".", " "))
+
+    out = [t for t in tabs if all(w in hay_of(t).split() or w in hay_of(t) for w in words)]
     # «youtube» no debe coger YouTube Music si hay YouTube a secas
     if out and words == ["youtube"]:
         plain = [t for t in out if site_of(t) == "youtube"]
         out = plain or out
-    return out
+    if out:
+        return out
+    useful = [w for w in words if len(w) >= 3 or w.isdigit()]
+    if len(useful) < 2:
+        return []
+    scored = []
+    for t in tabs:
+        toks = hay_of(t).split()
+        hits = 0.0
+        for w in useful:
+            best = max((difflib.SequenceMatcher(None, w, x).ratio() for x in toks), default=0)
+            hits += 1 if best >= 0.8 else (0.5 if best >= 0.65 else 0)
+        scored.append((hits / len(useful), t))
+    scored.sort(key=lambda x: -x[0])
+    best = scored[0][0] if scored else 0
+    if best < 0.5:
+        return []
+    # solo si destaca: la mejor y las que empatan casi con ella
+    return [t for sc, t in scored if sc >= best - 0.1]

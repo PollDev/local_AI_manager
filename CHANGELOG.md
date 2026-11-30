@@ -2,6 +2,13 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.27.3
+- **¿Qué pestaña tengo abierta?**: «dime qué pestaña tengo abierta en Brave ahora mismo», «¿en qué pestaña estoy?» dicen la que tienes delante (y cuántas hay). «¿Qué pestañas tengo abiertas en Brave?» también acepta «en Brave», «ahora mismo», «dime…».
+- **Poner a reproducir una pestaña**: «ponme a reproducir la pestaña de …», «reproduce la pestaña de …», «ve a las pestañas de Brave y ponme la pestaña a reproducir de …»: va a ella, le da al play y pausa lo demás que esté sonando. Si no es de YouTube ni de YouTube Music, solo la pone delante y lo dice.
+- **Títulos dictados**: si no coinciden todas las palabras, las pestañas se buscan por parecido (el dictado deforma los títulos), contando cuántas palabras dichas se parecen a alguna del título; solo elige si una destaca.
+- «Pon la siguiente», «ponme la siguiente canción», «pon la anterior», «pasa a la siguiente» ya no pasan por el modelo.
+- Modelo: `tab` con `current` y `play`, y ejemplos de pestañas en el prompt.
+
 ### 1.27.2
 - **La extensión del navegador se recarga sola**: al abrir la app (o con ⟳ Apps), si la extensión que tiene cargada el navegador es de otra versión, se le pide que se recargue desde el disco. Funciona desde esta versión de la extensión (1.1); la anterior hay que recargarla a mano **una vez** (⟳ en `brave://extensions`), y la barra de Órdenes lo avisa. Antes, una extensión vieja respondía «acción desconocida: play».
   - Una orden que la extensión no conoce dice que hay que recargarla, en vez de dar el error tal cual.

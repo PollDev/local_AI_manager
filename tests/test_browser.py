@@ -572,3 +572,63 @@ def test_extension_se_recarga_sola(tmp_path):
     e.host.info["version"] = "1.1"
     assert nb.refresh_extension(link) == "" and asked == ["reload"]
     e.close()
+
+
+# ----------------------------------------------------------------- lo que salió mal (3)
+SAGA = {"id": 7, "title": "Te cuento la saga de Valdoria 3, 1.5B / 2 días en 49 minutos - YouTube",
+          "url": "https://www.youtube.com/watch?v=k3", "active": False, "focused": False,
+          "audible": False}
+
+
+@pytest.mark.parametrize("text,what", [
+    ("Pon la siguiente.", "next"), ("ponme la siguiente canción", "next"),
+    ("pon la anterior", "previous"), ("pasa a la siguiente", "next"),
+])
+def test_pon_la_siguiente(eng, text, what):
+    assert (eng.plan(text).kind, eng.plan(text).target) == ("media", what)
+
+
+@pytest.mark.parametrize("text,target", [
+    ("Dime qué pestaña tengo abierta en Brave ahora mismo.", "current"),
+    ("¿en qué pestaña estoy?", "current"),
+    ("dime qué pestañas tengo abiertas en brave", "list"),
+])
+def test_que_pestana_tengo(eng, text, target):
+    assert (eng.plan(text).kind, eng.plan(text).target) == ("tab", target)
+
+
+def test_pestana_actual(eng):
+    r = eng.execute(eng.plan("qué pestaña tengo abierta"))
+    assert r.message == "Tienes delante «Bandeja de entrada - Gmail» (tienes 4 abiertas)."
+
+
+def test_titulo_dictado_deformado():
+    tabs = TABS + [SAGA]
+    f = lambda s: [t["id"] for t in nb.find_tabs(tabs, s, nc.normalize)]   # noqa: E731
+    assert f("Te Cuento la Zaga de Baldoria 3, 158 barra 2 días en 49 minutos") == [7]
+    assert f("la saga de valdoria") == [7]
+    assert f("receta de croquetas caseras") == []
+
+
+def test_poner_a_reproducir_una_pestana(eng):
+    eng.browser.tabs_list = TABS + [SAGA]
+    eng.browser.replies["player"] = {"playing": True, "title": "x"}
+    a = eng.plan("Quiero que vayas a las pestañas de Brave y me pongas la pestaña a reproducir "
+                 "de Te Cuento la Zaga de Baldoria 3, 158 barra 2 días en 49 minutos.")
+    assert (a.kind, a.target) == ("tab", "play")
+    r = eng.execute(a)
+    assert r.message.startswith("Reproduciendo «Te cuento la saga de Valdoria")
+    assert eng.browser.calls[:3] == [("focus", {"tabId": 7}),
+                                     ("player", {"tabId": 7, "action": "play"}),
+                                     ("player", {"tabId": 3, "action": "pause"})]   # YT Music
+    r = eng.execute(eng.plan("reproduce la pestaña de gmail"))
+    assert "no puedo darle al play" in r.message
+
+
+def test_modelo_pestanas(eng):
+    a = eng.action_from_model(json.dumps({"action": "tab", "target": "current", "query": "",
+                                          "reply": ""}))
+    assert (a.kind, a.target) == ("tab", "current")
+    a = eng.action_from_model(json.dumps({"action": "tab", "target": "play",
+                                          "query": "saga de valdoria", "reply": ""}))
+    assert (a.target, a.query) == ("play", "saga de valdoria")
