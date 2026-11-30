@@ -3,7 +3,7 @@
 Local AI Manager — gestor gráfico para llama-server (llama.cpp).
 
 Arranca y para llama-server, elige modelo .gguf, parámetros por perfil
-(torre / portátil), muestra estado, VRAM y log. Todo en local.
+(uno por equipo), muestra estado, VRAM y log. Todo en local.
 """
 import json
 import os
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nm_common import (APP_ID, APP_VERSION, migrate_legacy, describe_sampling,  # noqa: E402
+from nm_common import (APP_ID, APP_VERSION, app_socket_path, migrate_legacy, describe_sampling,  # noqa: E402
                        engine_lib_dirs, expand, find_mmproj, find_models, load_config,
                        port_in_use, sampling_for, save_config, server_binary,
                        vision_args)
@@ -826,7 +826,7 @@ def main() -> int:
 
     # instancia única: si ya hay una abierta, la trae al frente y sale
     sock = QLocalSocket()
-    sock.connectToServer(APP_ID)
+    sock.connectToServer(app_socket_path())
     do_text = command_arg(sys.argv)
     if sock.waitForConnected(300):
         if do_text is not None:
@@ -838,9 +838,10 @@ def main() -> int:
     if do_text is not None:                  # sin la app abierta: se ejecuta y se sale
         return run_command_headless(do_text)
 
-    QLocalServer.removeServer(APP_ID)
+    QLocalServer.removeServer(app_socket_path())
     server = QLocalServer()
-    server.listen(APP_ID)
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)   # solo tu usuario
+    server.listen(app_socket_path())
 
     win = MainWindow()
 

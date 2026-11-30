@@ -67,7 +67,8 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
 
     local program=("$APP_DIR" "$VENV" "$BASE/local_ai_bridge.zip" "$LOG"
                    "$BASE/_blender_task.py" "$BASE/run" "$LAUNCHER" "$DESKTOP" "$OLD_DESKTOP")
-    [[ -n "${XDG_RUNTIME_DIR:-}" ]] && program+=("$XDG_RUNTIME_DIR/local-ai-manager")
+    [[ -n "${XDG_RUNTIME_DIR:-}" ]] && program+=("$XDG_RUNTIME_DIR/local-ai-manager"
+                                               "$XDG_RUNTIME_DIR/local-ai-manager.sock")
     # el nombre de antes, solo si es la redirección que deja el instalador
     if [[ -f "$OLD_LAUNCHER" ]] && grep -F "local-ai-manager" "$OLD_LAUNCHER" >/dev/null; then
         program+=("$OLD_LAUNCHER")
@@ -290,6 +291,10 @@ mkdir -p "$(dirname "$LAUNCHER")"
 cat > "$LAUNCHER" <<EOF
 #!/usr/bin/env bash
 # Lanzador de Local AI Manager (usa el Python del entorno virtual).
+# --talk y --do van por un cliente mínimo sin Qt: avisa a la app abierta en unos ms.
+case "\${1:-}" in
+    --talk|--do|--do=*) exec "$PY" -I -S "$APP_DIR/nm_talk.py" "\$@" ;;
+esac
 exec "$PY" "$APP_DIR/local_ai_manager.py" "\$@"
 EOF
 chmod +x "$LAUNCHER"

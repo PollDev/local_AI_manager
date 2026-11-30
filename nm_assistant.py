@@ -28,6 +28,7 @@ from nm_voice import (Recorder, audio_check, SentenceSplitter, Speaker, SttWorke
 import threading
 
 import nm_blender
+import nm_keys
 import nm_policy
 import nm_sandbox
 from nm_vision import VisionClient
@@ -1299,6 +1300,9 @@ class AssistantTab(QWidget):
         row.addWidget(self.voice_status, 1)
 
         self.recorder = Recorder(self)
+        self._hold_keys: set[int] = set()        # teclas del atajo mientras se mantienen
+        self._hold_timer = QTimer(self)
+        self._hold_timer.timeout.connect(self._check_hold)
         self.recorder.level.connect(lambda v: self.level_bar.setValue(int(v * 100)))
         self.recorder.error.connect(self._voice_error)
         self.speaker = None
@@ -1356,13 +1360,35 @@ class AssistantTab(QWidget):
         title = self.win.windowTitle().split(" · ")[0]
         self.win.setWindowTitle(f"{title} · {text}" if text else title)
 
+    HOLD_POLL_MS = 30
+
     def toggle_talk(self, target: str | None = None):
-        """Para el atajo global: pulsar para empezar, pulsar para terminar.
+        """Atajo global. Cinnamon solo avisa al pulsar, así que se miran las teclas que hay
+        pulsadas: mientras sigan pulsadas, escucha, y al soltarlas transcribe. Si no se
+        puede saber (Wayland) o ya se habían soltado: pulsar para empezar y para terminar.
         target="commands": lo dicho va a la pestaña Órdenes, no a este asistente."""
         if self.recorder.active:
+            if self._hold_keys:
+                return                           # repetición del atajo al mantenerlo
             self.stop_talk()
+            return
+        keys = nm_keys.keyboard().pressed()
+        self.start_talk(target)
+        if not self.recorder.active:
+            return
+        if keys:
+            self._hold_keys = keys
+            self._hold_timer.start(self.HOLD_POLL_MS)
+            self._set_voice_status("Escuchando… (suelta el atajo para terminar)")
         else:
-            self.start_talk(target)
+            self._set_voice_status("Escuchando… (pulsa el atajo otra vez para terminar)")
+
+    def _check_hold(self):
+        if not self.recorder.active:
+            self._hold_timer.stop()
+            self._hold_keys = set()
+        elif not self._hold_keys <= nm_keys.keyboard().pressed():
+            self.stop_talk()                     # se ha soltado alguna tecla del atajo
 
     def start_talk(self, target: str | None = None):
         if self.recorder.active or not self.talk_btn.isEnabled():
@@ -1382,6 +1408,8 @@ class AssistantTab(QWidget):
             self._set_voice_status("Escuchando…")
 
     def stop_talk(self):
+        self._hold_timer.stop()
+        self._hold_keys = set()
         if not self.recorder.active:
             return
         audio = self.recorder.stop()

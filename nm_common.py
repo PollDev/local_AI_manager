@@ -13,6 +13,16 @@ from pathlib import Path
 APP_ID = "local-ai-manager"
 
 
+def app_socket_path() -> str:
+    """Socket de la instancia única (atajos --talk/--do). En la carpeta privada de ejecución
+    del usuario (700), no en /tmp, donde otro usuario del equipo podría conectarse."""
+    run = os.environ.get("XDG_RUNTIME_DIR")
+    if run and os.path.isdir(run):
+        return os.path.join(run, APP_ID + ".sock")
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), f"{APP_ID}-{os.getuid()}.sock")
+
+
 def read_version() -> str:
     """Versión de la app (archivo VERSION junto al código; «dev» si no está)."""
     try:
