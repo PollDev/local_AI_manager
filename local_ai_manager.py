@@ -12,7 +12,8 @@ import socket
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl
+from PySide6.QtCore import (QObject, QProcess, QProcessEnvironment, Qt, QTimer, QUrl,
+                            Signal)
 from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication, QTextCursor
 from PySide6.QtNetwork import (QLocalServer, QLocalSocket,
                                QNetworkAccessManager, QNetworkRequest)
@@ -24,6 +25,13 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nm_hotkey  # noqa: E402
+
+
+class _HotkeySignals(QObject):
+    """El atajo global avisa desde su hilo; las señales lo pasan al de la interfaz."""
+    pressed = Signal()
+    released = Signal()
 from nm_common import (APP_ID, APP_VERSION, app_socket_path, migrate_legacy, describe_sampling,  # noqa: E402
                        engine_lib_dirs, expand, find_mmproj, find_models, load_config,
                        port_in_use, sampling_for, save_config, server_binary,
@@ -261,6 +269,13 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.assistant, "Asistente de archivos")
         self.tabs.addTab(self.blender_assistant, "Asistente de Blender")
         self.commands = CommandsTab(self)
+        # atajo global de la propia app (X11): mantener pulsado para hablar
+        self._hk_signals = _HotkeySignals(self)
+        self._hk_signals.pressed.connect(self._hotkey_pressed)
+        self._hk_signals.released.connect(self._hotkey_released)
+        self.hotkey = nm_hotkey.GlobalHotkey(self._hk_signals.pressed.emit,
+                                             self._hk_signals.released.emit)
+        self._hk_tab = None
         self.tabs.addTab(self.commands, "Órdenes")
         self.setCentralWidget(self.tabs)
         self.resize(820, 680)
@@ -743,8 +758,39 @@ class MainWindow(QMainWindow):
             self.stop_server(blocking=True)
         self.assistant.shutdown()
         self.blender_assistant.shutdown()
+        self.hotkey.stop()
         self._save_profile()
         event.accept()
+
+    # ------------------------------------------------------------ atajo global
+    def hotkey_seq(self) -> str:
+        return (self.cfg.get("voice") or {}).get("hotkey", "")
+
+    def apply_hotkey(self) -> str:
+        """Se queda la combinación guardada; devuelve el error ("" si va bien o no hay)."""
+        seq = self.hotkey_seq()
+        if not seq:
+            self.hotkey.stop()
+            return ""
+        try:
+            self.hotkey.start(seq)
+        except nm_hotkey.HotkeyError as e:
+            return str(e)
+        return ""
+
+    def _hotkey_pressed(self):
+        """Pulsado: escucha en la pestaña de asistente abierta (o para las órdenes)."""
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, AssistantTab):
+            self._hk_tab, target = tab, None
+        else:
+            self._hk_tab, target = self.assistant, "commands"
+        self._hk_tab.start_talk(target)
+
+    def _hotkey_released(self):
+        if self._hk_tab is not None:
+            self._hk_tab.stop_talk()
+            self._hk_tab = None
 
     def toggle_talk(self):
         """Atajo global --talk: a la pestaña de asistente abierta; desde Servidor u
@@ -844,6 +890,9 @@ def main() -> int:
     server.listen(app_socket_path())
 
     win = MainWindow()
+    err = win.apply_hotkey()
+    if err:
+        win.assistant._set_voice_status(f"⚠ Atajo {win.hotkey_seq()}: {err}")
 
     def on_conn():
         c = server.nextPendingConnection()

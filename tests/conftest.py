@@ -1,6 +1,11 @@
 """Configuración común: cada prueba trabaja en carpetas temporales, nunca en tu HOME."""
+import ctypes
+import ctypes.util
 import http.server
 import os
+import shutil
+import subprocess
+import time
 import threading
 from functools import partial
 import sys
@@ -57,3 +62,38 @@ class RangeHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+@pytest.fixture
+def xserver(monkeypatch):
+    """Servidor X de verdad (Xvfb) y una función key(código, pulsada) que simula teclas."""
+    if not shutil.which("Xvfb") or not ctypes.util.find_library("Xtst"):
+        pytest.skip("hace falta Xvfb y libXtst")
+    disp = ":%d" % (90 + os.getpid() % 9)
+    proc = subprocess.Popen(["Xvfb", disp, "-nolisten", "tcp"], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    monkeypatch.setenv("DISPLAY", disp)
+    x11 = ctypes.CDLL(ctypes.util.find_library("X11"))
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    dpy = None
+    for _ in range(50):
+        dpy = x11.XOpenDisplay(disp.encode())
+        if dpy:
+            break
+        time.sleep(0.1)
+    assert dpy, "Xvfb no arranca"
+    xtst = ctypes.CDLL(ctypes.util.find_library("Xtst"))
+    xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int,
+                                       ctypes.c_ulong]
+
+    def key(code, down):
+        xtst.XTestFakeKeyEvent(dpy, code, 1 if down else 0, 0)
+        x11.XSync(dpy, 0)
+    yield key
+    x11.XCloseDisplay(dpy)
+    proc.terminate()
+    proc.wait()

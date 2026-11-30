@@ -78,7 +78,7 @@ Tener un asistente de IA propio, privado y local que:
 ### Dos asistentes, dos pestañas
 - **Asistente de archivos**: organizar, leer y editar archivos, y la visión para imágenes. No carga nada de Blender.
 - **Asistente de Blender**: su propia pestaña, con su prompt de rigging, sus herramientas (las de Blender, buscar `.blend` con `list_dir`/`search` y el plan), su contexto (`contexto_blender.md`, además del general), su conversación, su plan y su voz. No carga las reglas de organizar archivos, así que gasta menos contexto y el modelo se confunde menos.
-- El atajo global `--talk` va a la pestaña de asistente que tengas abierta; desde **Servidor** u **Órdenes**, a las órdenes rápidas.
+- El atajo de voz (el de la app, «⌨ Atajo…», o `--talk` desde el escritorio) va a la pestaña de asistente que tengas abierta; desde **Servidor** u **Órdenes**, a las órdenes rápidas.
 
 ### Pestaña Órdenes (órdenes rápidas, estilo Siri)
 - Órdenes cortas que se ejecutan **al momento y sin plan**, porque son de poco riesgo y reversibles:
@@ -94,7 +94,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Camino rápido sin modelo**: reglas en español que quitan cortesías y relleno («oye», «por favor», «¿puedes…?»). Responde al instante, también con el servidor parado.
 - **Modelo de respaldo**: si la frase no encaja y el servidor está listo, el modelo elige **una** acción de una lista cerrada (abrir app, abrir sitio, buscar, música, volumen, cerrar o «ninguna») con un esquema JSON. El código lo vuelve a comprobar: solo apps instaladas y sitios de la lista, nunca comandos ni URL inventadas. Lo que no es una orden se lo dice en una frase («eso pídeselo al asistente de archivos»).
 - **En las pestañas de asistente** (casilla **⚡ Órdenes rápidas**): lo que es claramente una orden se ejecuta al momento y sale en el chat con ⚡; lo demás va al asistente como siempre. No se cogen frases con archivos o rutas («abre rig.py», «abre ~/Descargas») ni búsquedas sin sitio («busca fotos de perros»), que siguen siendo del asistente.
-- **Voz**: 🎤 en la pestaña (usa la voz configurada en el asistente de archivos) y el atajo `--talk`. La respuesta se lee con Piper según «Cuándo leer».
+- **Voz**: 🎤 en la pestaña (usa la voz configurada en el asistente de archivos) y el atajo de voz. La respuesta se lee con Piper según «Cuándo leer».
 - **Atajos de teclado**: `local-ai-manager --do "pon YouTube Music"`. Con la app abierta se envía a la pestaña Órdenes; con la app cerrada se ejecuta directamente (reglas, y el modelo si el servidor está en marcha) y el resultado sale por la terminal.
 - Opcionales: `wmctrl` (traer al frente y cerrar ventanas) y `playerctl` (música). El instalador ofrece instalarlos y la pestaña avisa si faltan.
 
@@ -200,14 +200,15 @@ Tener un asistente de IA propio, privado y local que:
 - En modo voz, el modelo no razona, responde con frases cortas y sin Markdown, y no lee rutas completas. Al escribir mantiene su formato normal (el que ves en el chat) y la lectura lo adapta.
 - Limpieza del texto antes de leerlo: Markdown, emojis, rutas reducidas al nombre final, bloques de código y tablas sustituidos por un aviso («Te dejo el código / una tabla en el chat»). Si el razonamiento llega dentro del texto (`<think>`), no se lee.
 - Botón **Callar**. Ponerse a hablar o enviar un mensaje nuevo también interrumpe la lectura.
-- **Atajo global**: `local-ai-manager --talk`, **mantenido pulsado**: escucha mientras mantienes las teclas y transcribe al soltarlas, como el botón 🎤. Cinnamon solo avisa al pulsar, así que la app mira qué teclas había pulsadas (`XQueryKeymap`) y espera a que se suelten; las repeticiones del teclado se ignoran. En Wayland, o con un toque muy rápido, funciona como antes: una pulsación para empezar y otra para terminar. El lanzador pasa `--talk` y `--do` a un cliente mínimo sin Qt, que avisa a la app abierta en unos 40 ms. En una pestaña de asistente, lo que es una orden rápida se ejecuta y lo demás va al asistente; en Servidor u Órdenes, todo va a las órdenes.
+- **Atajo de la app** («⌨ Atajo…» en la fila de voz): eliges una combinación y la app se la queda (`XGrabKey`), sin depender del escritorio. El servidor X le avisa al pulsarla y al soltarla: **mientras la mantienes, escucha; al soltarla, transcribe**. Funciona en cualquier aplicación mientras Local AI Manager esté abierto, con Bloq Mayús y Bloq Num activados, ignorando las repeticiones del teclado. Si la combinación ya la usa otro programa o un atajo del escritorio, lo dice y no la guarda. Solo X11.
+- **Atajo del escritorio** (para Wayland, o si prefieres que lo lance el escritorio): `local-ai-manager --talk`, **mantenido pulsado**: escucha mientras mantienes las teclas y transcribe al soltarlas, como el botón 🎤. Cinnamon solo avisa al pulsar, así que la app mira qué teclas había pulsadas (`XQueryKeymap`) y espera a que se suelten; las repeticiones del teclado se ignoran. En Wayland, o con un toque muy rápido, funciona como antes: una pulsación para empezar y otra para terminar. El lanzador pasa `--talk` y `--do` a un cliente mínimo sin Qt, que avisa a la app abierta en unos 40 ms. En una pestaña de asistente, lo que es una orden rápida se ejecuta y lo demás va al asistente; en Servidor u Órdenes, todo va a las órdenes.
 - El audio se comprueba antes en un proceso aparte: si falla, la voz se desactiva y el resto de la app sigue funcionando.
 - **Voces propias**: cualquier voz de Piper (el `.onnx` con su `.onnx.json`) que pongas en `~/models/voz/piper/` aparece en el selector, también una que hayas entrenado tú.
 
 ## Arquitectura
 
 ```
-local_ai_manager.py   Ventana principal, pestaña Servidor, instancia única, --talk
+local_ai_manager.py   Ventana principal, pestaña Servidor, instancia única, atajo de voz, --talk
 nm_common.py          Config, rutas, perfiles, contexto.md, utilidades (GPU, tamaños,
                       SHA-256, extracción segura). Sin Qt.
 nm_downloads.py       Ventana Descargas: motor llama.cpp, modelos GGUF, URL, importar y voz
@@ -230,6 +231,7 @@ LICENSE, NOTICE.md    GPL-3.0-or-later y componentes de terceros
 nm_voice.py           Grabación, Whisper, Piper, reproducción, troceado en frases
 nm_keys.py            Teclas pulsadas ahora mismo en X11 (para mantener pulsado el atajo). Sin Qt.
 nm_talk.py            Cliente rápido de los atajos --talk y --do (sin Qt).
+nm_hotkey.py          Atajo global de la app en X11 (XGrabKey, pulsar y soltar). Sin Qt.
 nm_commands.py        Órdenes rápidas: apps .desktop, navegador por defecto, sitios, música,
                       volumen, reglas en español y modelo de respaldo. Sin Qt.
 nm_commands_tab.py    Pestaña Órdenes y camino rápido para las pestañas de asistente
@@ -325,10 +327,12 @@ Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, 
 - **Pedir tareas**, por ejemplo: *"ordena las fotos de Imágenes en carpetas por año y mes"* (con la fecha de la foto, no la de descarga), *"renombra las fotos del móvil por fecha"*, *"busca duplicados en Descargas y manda las copias a la papelera"*, *"resúmeme el PDF de la factura"*, *"ordena la música en carpetas por artista y álbum"*, *"renombra las canciones como «pista - título»"*, *"¿cuántos .py hay en Descargas?"*, *"añade un docstring a la función X de rig.py"* , *"clasifica los png de Imágenes entre cálidos y fríos y sepáralos en carpetas"* o, con visión, *"ordena las fotos de Imágenes en carpetas por tipo de animal"*. Con Blender: *"¿qué huesos del rig no deforman y no tienen custom shape?"*, *"pon rotación XYZ a todos los huesos de los dedos"* o *"ejecuta mi operador de reset de pose"*.
 - **Revisar el plan**: desmarcar lo que no se quiera, ver los *diffs* con doble clic y pulsar **Aplicar**.
 - **Deshacer** la última tanda si algo no ha quedado bien.
-- **Voz**: mantener pulsado 🎤 mientras se habla, o usar el atajo global.
+- **Voz**: mantener pulsado 🎤 mientras se habla, o mantener pulsado el atajo de voz.
 - **Órdenes rápidas**: en la pestaña Órdenes, por voz o desde cualquier asistente: *"abre la calculadora"*, *"pon YouTube Music"*, *"busca lofi en YouTube Music"*, *"pausa la música"*, *"sube el volumen"*.
 
-Atajo global en Cinnamon (*Teclado → Atajos → Atajos personalizados*):
+Atajo de voz: **«⌨ Atajo…»** en la fila de voz de cualquier asistente. Pulsa la combinación (p. ej. Super+H, que Qt muestra como «Meta+H») y acepta.
+
+En Wayland, o si prefieres un atajo del escritorio, en Cinnamon (*Teclado → Atajos → Atajos personalizados*), con otra combinación distinta de la de la app:
 
 ```
 /home/<usuario>/.local/bin/local-ai-manager --talk
@@ -453,7 +457,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte.
 
-**Pruebas automáticas (`pytest`, 372 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 382 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -487,7 +491,8 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - PDF (con pypdf, en un proceso aparte): texto y metadatos, rango de páginas, PDF largo por partes, escaneado, con contraseña, dañado, límite de tiempo y sin pypdf; los archivos de texto siguen igual. Comprobado también con PDF reales de 23 a 40 páginas.
 - Metadatos: ID3 v2.2, v2.3 (UTF-16), v2.4 (UTF-8) y v1, géneros numéricos, cabecera rota; FLAC, OGG (comentario repartido en varios segmentos), Opus y M4A; docx, odt y epub, zip roto, XML roto y demasiado grande. Comprobado también con archivos de ffmpeg y python-docx. `file_metadata` de una carpeta y de un archivo, renombrar con plantilla (formato de pista, «/» en un valor, segunda pasada sin cambios, plantillas no válidas, campos que faltan) y ordenar (artista/álbum, autor, recursivo sin cambios, «..» en un valor).
 - Respuesta según llega: `<think>` partido en cualquier punto (también carácter a carácter, sin cerrar o con algo que no es la etiqueta), el worker contra un servidor SSE simulado (razonamiento, herramienta, respuesta), actualizaciones agrupadas, Detener a mitad de una llamada a herramienta sin ejecutarla, el bloque en curso en la ventana (mensaje final una sola vez, sin cursor ni huecos, aviso de razonamiento, paso solo con herramientas, terminar sin mensaje final, conversación nueva) y de punta a punta con la ventana.
-- Atajo de voz: teclas pulsadas y soltadas en un servidor X real (Xvfb con XTest), sin pantalla; mantener pulsado y soltar (también soltando solo una tecla), repeticiones ignoradas, vuelta a pulsar dos veces sin teclas, el botón 🎤 corta el modo mantener, con el temporizador de verdad; cliente rápido (mensajes, app abierta y cerrada, contra un `QLocalServer` real con el socket solo para el usuario) y ruta del socket.
+- Atajo de la app: combinaciones (modificadores, teclas de función, «+», no válidas), sin X11 y en Wayland; con un servidor X real (Xvfb con XTest): pulsar, mantener con repeticiones, soltar (también el modificador primero), Bloq Num, otra combinación que no cuenta, combinación ocupada y liberada, parar con la tecla pulsada, tecla inexistente; en la ventana: guardar, error y quitarla, a qué pestaña va, señales desde el hilo del atajo y el diálogo (guardar, combinación ocupada, cancelar, sin atajo).
+- Atajo de voz del escritorio: teclas pulsadas y soltadas en un servidor X real (Xvfb con XTest), sin pantalla; mantener pulsado y soltar (también soltando solo una tecla), repeticiones ignoradas, vuelta a pulsar dos veces sin teclas, el botón 🎤 corta el modo mantener, con el temporizador de verdad; cliente rápido (mensajes, app abierta y cerrada, contra un `QLocalServer` real con el socket solo para el usuario) y ruta del socket.
 - Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
 
 ```bash
@@ -503,14 +508,14 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 - **ModelScope real**: el formato de su API se ha implementado según su documentación y clientes existentes y se ha probado contra un servidor simulado, pero no contra modelscope.cn. Comprobar que lista y descarga (y que los repos del catálogo existen allí: si no, la fila dice «No está en esta fuente»).
 - Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
-- Voz: el atajo global `--talk` mantenido pulsado en Cinnamon.
+- Voz: el atajo de la app («⌨ Atajo…») en un escritorio X11 real.
 - **PDF reales**: facturas, manuales y escaneados (no hay OCR: un escaneado sale sin texto), y lo que tarda uno de cientos de páginas.
 - **Fechas con fotos reales**: HEIC de móvil (el EXIF se busca en los primeros 2 MB), RAW de cámaras, vídeos de móvil (algunas cámaras guardan la hora local en vez de UTC y saldrían desplazados) y la velocidad de `find_duplicates` en una carpeta grande.
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.18** (atajo de voz manteniendo pulsado).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.19** (atajo de voz dentro de la app).
 
 ## Desarrollo y versiones
 

@@ -12,14 +12,14 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QTextCursor
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QPlainTextEdit,
                                QRadioButton, QTabWidget, QDialog, QDialogButtonBox, QFileDialog, QGroupBox, QInputDialog,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox,
                                QProgressBar, QPushButton, QSplitter, QTableWidget,
                                QTableWidgetItem, QTextBrowser, QVBoxLayout,
-                               QWidget)
+                               QKeySequenceEdit, QWidget)
 
 from nm_common import (BLENDER_CONTEXT_PATH, ensure_context_file, load_user_context,
                        save_config)
@@ -759,6 +759,55 @@ class CodeDialog(QDialog):
         lay.addWidget(bb)
 
 
+class HotkeyDialog(QDialog):
+    """Elegir la combinación del atajo global de voz (se guarda en voice.hotkey)."""
+
+    def __init__(self, win, parent=None):
+        super().__init__(parent)
+        self.win = win
+        self.setWindowTitle("Atajo para hablar")
+        self.old = win.hotkey_seq()
+        win.hotkey.stop()                      # para poder pulsarla aquí sin que salte
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            "Pulsa la combinación. Mientras la mantengas pulsada, la app escucha; al "
+            "soltarla, transcribe.\nFunciona en cualquier aplicación mientras Local AI "
+            "Manager esté abierto (X11)."))
+        self.edit = QKeySequenceEdit(QKeySequence(self.old))
+        if hasattr(self.edit, "setMaximumSequenceLength"):
+            self.edit.setMaximumSequenceLength(1)
+        lay.addWidget(self.edit)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        clear = btns.addButton("Sin atajo", QDialogButtonBox.ResetRole)
+        clear.clicked.connect(self.edit.clear)
+        btns.accepted.connect(self._save)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+    def _seq(self) -> str:
+        return self.edit.keySequence().toString(QKeySequence.PortableText)
+
+    def _save(self):
+        voice = self.win.cfg.setdefault("voice", {})
+        voice["hotkey"] = self._seq()
+        err = self.win.apply_hotkey()
+        if err:
+            self.status.setText(f"⚠ {err}")
+            self.status.setStyleSheet("color:#d73a49")
+            voice["hotkey"] = self.old
+            return
+        save_config(self.win.cfg)
+        self.accept()
+
+    def reject(self):
+        self.win.cfg.setdefault("voice", {})["hotkey"] = self.old
+        self.win.apply_hotkey()
+        super().reject()
+
+
 class AssistantTab(QWidget):
     blenderStatus = Signal(object)          # dict de ping o None
     def __init__(self, win, mode: str = "files"):
@@ -1271,8 +1320,8 @@ class AssistantTab(QWidget):
         row = QHBoxLayout()
         self.talk_btn = QPushButton("🎤 Mantén para hablar")
         self.talk_btn.setToolTip("Mantén pulsado mientras hablas.\n"
-                                 "Atajo global: local-ai-manager --talk (pulsar para empezar "
-                                 "y otra vez para terminar)")
+                                 "Atajo de teclado: «⌨ Atajo…» (mantenerlo pulsado para "
+                                 "hablar, con la app abierta)")
         self.talk_btn.pressed.connect(self.start_talk)
         self.talk_btn.released.connect(self.stop_talk)
         self.level_bar = QProgressBar(textVisible=False, maximum=100)
@@ -1289,13 +1338,17 @@ class AssistantTab(QWidget):
         self.tts_combo = QComboBox(toolTip="Voz")
         self.stt_combo.currentIndexChanged.connect(self._voice_cfg_changed)
         self.tts_combo.currentIndexChanged.connect(self._voice_cfg_changed)
+        self.hotkey_btn = QPushButton("⌨ Atajo…")
+        self.hotkey_btn.setToolTip("Combinación de teclas para hablar desde cualquier sitio: "
+                                   "mantenla pulsada mientras hablas")
+        self.hotkey_btn.clicked.connect(self._edit_hotkey)
         self.shut_btn = QPushButton("⏹ Callar")
         self.shut_btn.clicked.connect(self.stop_speaking)
         self.shut_btn.setEnabled(False)
         self.voice_status = QLabel("")
         self.voice_status.setStyleSheet("color:#888")
-        for w in (self.talk_btn, self.level_bar, self.speak_combo, self.stt_combo,
-                  self.tts_combo, self.shut_btn):
+        for w in (self.talk_btn, self.hotkey_btn, self.level_bar, self.speak_combo,
+                  self.stt_combo, self.tts_combo, self.shut_btn):
             row.addWidget(w)
         row.addWidget(self.voice_status, 1)
 
@@ -1359,6 +1412,9 @@ class AssistantTab(QWidget):
         self.voice_status.setText(text)
         title = self.win.windowTitle().split(" · ")[0]
         self.win.setWindowTitle(f"{title} · {text}" if text else title)
+
+    def _edit_hotkey(self):
+        HotkeyDialog(self.win, self).exec()
 
     HOLD_POLL_MS = 30
 

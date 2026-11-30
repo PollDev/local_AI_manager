@@ -2,7 +2,13 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### 1.18
+### 1.19
+- **Atajo global dentro de la app**, sin depender del escritorio: botón «⌨ Atajo…» en la fila de voz. La app se queda la combinación (`XGrabKey`, `nm_hotkey.py`) y el servidor X le avisa al pulsarla y al soltarla: mientras la mantienes, escucha; al soltarla, transcribe. Sin procesos por pulsación ni consultas al teclado.
+  - Funciona con Bloq Mayús y Bloq Num activados, ignora las repeticiones del teclado y da igual qué tecla sueltes primero.
+  - Si la combinación ya la usa otro programa o un atajo del escritorio, la app lo dice y no la guarda.
+  - Va a la pestaña de asistente abierta; desde Servidor u Órdenes, a las órdenes rápidas.
+  - Solo con la app abierta y en X11. En Wayland ninguna app puede quedarse un atajo global: ahí sigue valiendo el atajo del escritorio con `local-ai-manager --talk`.
+- Si tenías un atajo de Cinnamon con `--talk` y quieres usar la misma combinación en la app, quítalo antes de Cinnamon.
 - **Atajo de voz: mantener pulsado para hablar.** Cinnamon solo avisa al pulsar un atajo, así que la app mira qué teclas había pulsadas (`XQueryKeymap`, `nm_keys.py`): escucha mientras las mantienes y transcribe al soltarlas, como el botón 🎤. Las repeticiones del teclado se ignoran. En Wayland, o si ya se habían soltado, sigue como antes: pulsar para empezar y pulsar para terminar.
 - **Atajos más rápidos**: el lanzador manda `--talk` y `--do` a un cliente mínimo sin Qt (`nm_talk.py`), que avisa a la app abierta en unos 40 ms en vez de 0,3–0,6 s. Con la app cerrada, la arranca como siempre. Hay que reinstalar para que el lanzador nuevo lo use.
 - **Socket de la instancia única** en `$XDG_RUNTIME_DIR/local-ai-manager.sock`, solo para tu usuario. Antes estaba en `/tmp`, donde otro usuario del equipo podía conectarse.
