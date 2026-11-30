@@ -179,6 +179,7 @@ def pcm_to_float16k(data: bytes, fmt: QAudioFormat):
 class Recorder(QObject):
     level = Signal(float)          # 0..1 para el medidor
     error = Signal(str)
+    chunk = Signal(object)         # modo continuo: audio float32 16 kHz según llega
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -188,12 +189,15 @@ class Recorder(QObject):
         self.fmt = None
         self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(lambda: self.error.emit("Grabación demasiado larga"))
+        self.stream = False
+        self._rest = b""
 
     @property
     def active(self) -> bool:
         return self.source is not None
 
-    def start(self) -> bool:
+    def start(self, stream: bool = False) -> bool:
+        """stream=True: no acumula; emite chunk() con cada trozo (manos libres)."""
         device = QMediaDevices.defaultAudioInput()
         if device.isNull():
             self.error.emit("No se encuentra ningún micrófono.")
@@ -213,14 +217,23 @@ class Recorder(QObject):
             self.source = None
             return False
         self.dev.readyRead.connect(self._read)
-        self.timer.start(MAX_RECORD_SECONDS * 1000)
+        self.stream, self._rest = stream, b""
+        if not stream:
+            self.timer.start(MAX_RECORD_SECONDS * 1000)
         return True
 
     def _read(self):
         if not self.dev:
             return
         chunk = bytes(self.dev.readAll())
-        self.buf += chunk
+        if self.stream:
+            data = self._rest + chunk
+            n = len(data) // max(1, self.fmt.bytesPerFrame()) * max(1, self.fmt.bytesPerFrame())
+            self._rest = data[n:]
+            if n and np is not None:
+                self.chunk.emit(pcm_to_float16k(data[:n], self.fmt))
+        else:
+            self.buf += chunk
         if np is not None and chunk and self.fmt.sampleFormat() == QAudioFormat.Int16:
             a = np.frombuffer(chunk[: len(chunk) // 2 * 2], np.int16)
             if len(a):

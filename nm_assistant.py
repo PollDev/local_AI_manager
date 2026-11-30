@@ -28,6 +28,7 @@ import threading
 
 import nm_blender
 import nm_keys
+import nm_vad
 import nm_policy
 import nm_sandbox
 from nm_vision import VisionClient
@@ -1279,16 +1280,25 @@ class AssistantTab(QWidget):
         self.shut_btn = QPushButton("⏹ Callar")
         self.shut_btn.clicked.connect(self.stop_speaking)
         self.shut_btn.setEnabled(False)
+        self.hf_btn = QPushButton("🎧 Manos libres", checkable=True)
+        self.hf_btn.setToolTip("Escucha sin pulsar nada: cuando terminas de hablar, lo envía.\n"
+                               "No escucha mientras el asistente piensa o lee en voz alta.\n"
+                               "Sensibilidad y pausa para enviar: pestaña Voz")
+        self.hf_btn.toggled.connect(self._toggle_handsfree)
         self.voice_cfg_btn = QPushButton("⚙ Voz")
         self.voice_cfg_btn.setToolTip("Configurar la voz (pestaña Voz)")
         self.voice_cfg_btn.clicked.connect(lambda: self.win.tabs.setCurrentWidget(self.win.voice))
         self.voice_status = QLabel("")
         self.voice_status.setStyleSheet("color:#888")
-        for w in (self.talk_btn, self.level_bar, self.shut_btn, self.voice_cfg_btn):
+        for w in (self.talk_btn, self.hf_btn, self.level_bar, self.shut_btn, self.voice_cfg_btn):
             row.addWidget(w)
         row.addWidget(self.voice_status, 1)
 
         self.recorder = Recorder(self)
+        self.recorder.chunk.connect(self._hf_chunk)
+        self._hf_seg = None                      # Segmenter mientras hay manos libres
+        self._speaking = False
+        self._quiet_until = 0.0
         self._hold_keys: set[int] = set()        # teclas del atajo mientras se mantienen
         self._hold_timer = QTimer(self)
         self._hold_timer.timeout.connect(self._check_hold)
@@ -1303,7 +1313,11 @@ class AssistantTab(QWidget):
         """¿Se puede hablar? (la configuración está en la pestaña Voz)."""
         stt = self.cfg["voice"].get("stt") or ""
         missing = voice_deps_missing()
-        self.talk_btn.setEnabled(not missing and bool(stt) and Path(stt).is_dir())
+        can = not missing and bool(stt) and Path(stt).is_dir()
+        self.talk_btn.setEnabled(can)
+        self.hf_btn.setEnabled(can)
+        if not can and self._hf_seg is not None:
+            self.stop_handsfree()
         if missing:
             self.voice_status.setText("Falta el soporte de voz: mira la pestaña Voz")
         elif not stt or not Path(stt).is_dir():
@@ -1315,6 +1329,102 @@ class AssistantTab(QWidget):
         if self.speaker:
             self.speaker.set_voice(self.cfg["voice"].get("tts") or "")
         self.refresh_voice_state()
+        if self._hf_seg is not None:             # sensibilidad o pausa nuevas
+            self.stop_handsfree()
+            self.start_handsfree()
+
+    # ------------------------------------------------------------ manos libres
+    def _toggle_handsfree(self, on: bool):
+        if on:
+            self.start_handsfree()
+        else:
+            self.stop_handsfree()
+
+    def _set_hf_checked(self, on: bool):
+        self.hf_btn.blockSignals(True)
+        self.hf_btn.setChecked(on)
+        self.hf_btn.blockSignals(False)
+
+    def start_handsfree(self) -> bool:
+        if self._hf_seg is not None:
+            return True
+        if not self.hf_btn.isEnabled():
+            self._set_hf_checked(False)
+            return False
+        if self.recorder.active:
+            self.stop_talk()
+        ok, why = audio_check()
+        if not ok:
+            self._set_hf_checked(False)
+            self._voice_error(why)
+            return False
+        for tab in (getattr(self.win, "assistant", None),
+                    getattr(self.win, "blender_assistant", None)):
+            if tab is not None and tab is not self:
+                tab.stop_handsfree()             # un solo micrófono
+        v = self.cfg["voice"]
+        self._hf_seg = nm_vad.Segmenter(
+            nm_vad.load(), threshold=nm_vad.SENSITIVITY.get(v.get("hf_sensitivity"), 0.5),
+            silence_ms=int(v.get("hf_silence_ms") or 800))
+        if not self.recorder.start(stream=True):
+            self._hf_seg = None
+            self._set_hf_checked(False)
+            return False
+        self._set_hf_checked(True)
+        self._hf_listening()
+        return True
+
+    def stop_handsfree(self):
+        if self._hf_seg is None:
+            return
+        self._hf_seg = None
+        self.recorder.stop()
+        self._set_hf_checked(False)
+        self._set_voice_status("")
+
+    def _hf_listening(self):
+        if self._hf_seg is not None:
+            self._set_voice_status("🎧 Te escucho cuando quieras")
+
+    def _hf_busy(self) -> bool:
+        """Mientras piensa, transcribe o lee en voz alta no escucha (no se oye a sí mismo)."""
+        return (self._speaking or time.monotonic() < self._quiet_until
+                or bool(self.worker and self.worker.isRunning())
+                or bool(self.stt_worker and self.stt_worker.isRunning()))
+
+    def _hf_chunk(self, audio):
+        seg = self._hf_seg
+        if seg is None:
+            return
+        if self._hf_busy():
+            if seg.in_speech:
+                seg.reset()
+            return
+        for ev in seg.feed(audio):
+            if ev[0] == "start":
+                self._set_voice_status("🗣 Te oigo…")
+            elif ev[0] == "discard":
+                self._hf_listening()
+            elif ev[0] == "end":
+                self._hf_transcribe(ev[1])
+
+    def _hf_transcribe(self, audio):
+        self._set_voice_status("Transcribiendo…")
+        self._talk_target = None
+        self.stt_worker = SttWorker(self.cfg["voice"]["stt"], audio, self)
+        self.stt_worker.done.connect(self._hf_transcribed)
+        self.stt_worker.failed.connect(lambda m: (self._chat("error", m), self._hf_listening()))
+        self.stt_worker.start()
+
+    def _hf_transcribed(self, text: str):
+        if self._hf_seg is None:
+            return                                # lo han apagado mientras transcribía
+        if not text.strip():
+            self._hf_listening()
+            return
+        self._on_transcribed(text)
+        if not (self.worker and self.worker.isRunning()):
+            self._hf_listening()                 # orden rápida: ya está hecha
 
     def _ensure_speaker(self):
         if self.speaker is None and self.cfg["voice"].get("tts") and audio_check()[0]:
@@ -1360,6 +1470,9 @@ class AssistantTab(QWidget):
             self.stop_talk()                     # se ha soltado alguna tecla del atajo
 
     def start_talk(self, target: str | None = None):
+        if self._hf_seg is not None:
+            self._set_voice_status("🎧 Manos libres activo: habla sin pulsar nada")
+            return
         if self.recorder.active or not self.talk_btn.isEnabled():
             return
         self._talk_target = target
@@ -1413,6 +1526,10 @@ class AssistantTab(QWidget):
         self.send(voice=True)
 
     def _on_speaking(self, speaking: bool):
+        self._speaking = speaking
+        if not speaking:
+            self._quiet_until = time.monotonic() + 0.5     # sin el eco del final
+            QTimer.singleShot(600, lambda: None if self._hf_busy() else self._hf_listening())
         self.shut_btn.setEnabled(speaking)
         if speaking:
             self._set_voice_status("Hablando…")
@@ -1424,7 +1541,9 @@ class AssistantTab(QWidget):
             self.speaker.stop()
 
     def _voice_error(self, msg: str):
-        if self.recorder.active:
+        if self._hf_seg is not None:
+            self.stop_handsfree()
+        elif self.recorder.active:
             self.stop_talk()
         self._set_voice_status("")
         self._chat("error", msg)
@@ -1631,6 +1750,8 @@ class AssistantTab(QWidget):
     def _worker_done(self):
         self._end_live()
         self._set_busy(False)
+        if self._hf_seg is not None and not self._speaking:
+            self._hf_listening()
         self._refresh_plan()
         new = [e for e in self.tools.plan
                if e["id"] not in getattr(self, "_plan_before", set()) and e["enabled"]]
@@ -1891,6 +2012,7 @@ class AssistantTab(QWidget):
 
     def shutdown(self):
         self.blender_timer.stop()
+        self._hf_seg = None
         if self.recorder.active:
             self.recorder.stop()
         if self.speaker:

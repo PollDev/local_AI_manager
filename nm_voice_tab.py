@@ -9,8 +9,9 @@ from pathlib import Path
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit,
-                               QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget)
+                               QLabel, QLineEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
+import nm_vad
 from nm_assistant import SPEAK_MODES, speak_mode
 from nm_common import save_config
 from nm_voice import (Recorder, Speaker, SttWorker, audio_check, find_stt_models,
@@ -113,6 +114,37 @@ class VoiceTab(QWidget):
         form.addRow(self.tts_status)
         lay.addWidget(box)
 
+        # ------------------------------------------------ manos libres
+        box = QGroupBox("Manos libres")
+        form = QFormLayout(box)
+        info = QLabel("Con «🎧 Manos libres» en un asistente, escucha sin pulsar nada y envía "
+                      "lo que dices cuando terminas de hablar. No escucha mientras el "
+                      "asistente piensa o lee en voz alta.")
+        info.setWordWrap(True)
+        form.addRow(info)
+        vcfg = self.cfg["voice"]
+        self.hf_sens = QComboBox(toolTip="Baja: ignora más el ruido de fondo. Alta: capta una "
+                                         "voz baja o lejana.")
+        for k, t in (("low", "Baja (ambiente con ruido)"), ("normal", "Normal"),
+                     ("high", "Alta (voz baja o micrófono lejos)")):
+            self.hf_sens.addItem(t, k)
+        self.hf_sens.setCurrentIndex(max(0, self.hf_sens.findData(
+            vcfg.get("hf_sensitivity", "normal"))))
+        self.hf_sens.currentIndexChanged.connect(self._save)
+        form.addRow("Sensibilidad:", self.hf_sens)
+        self.hf_pause = QComboBox(toolTip="Silencio que da la frase por terminada")
+        for ms, t in ((600, "0,6 s (rápido)"), (800, "0,8 s"), (1200, "1,2 s"),
+                      (1600, "1,6 s (con calma)")):
+            self.hf_pause.addItem(t, ms)
+        self.hf_pause.setCurrentIndex(max(0, self.hf_pause.findData(
+            int(vcfg.get("hf_silence_ms") or 800))))
+        self.hf_pause.currentIndexChanged.connect(self._save)
+        form.addRow("Pausa para enviar:", self.hf_pause)
+        self.vad_label = QLabel("")
+        self.vad_label.setWordWrap(True)
+        form.addRow("Detector de voz:", self.vad_label)
+        lay.addWidget(box)
+
         # ------------------------------------------------ atajo
         box = QGroupBox("Atajo para hablar")
         form = QFormLayout(box)
@@ -123,6 +155,9 @@ class VoiceTab(QWidget):
         self.key_edit = QKeySequenceEdit(QKeySequence(self.win.hotkey_seq()))
         if hasattr(self.key_edit, "setMaximumSequenceLength"):
             self.key_edit.setMaximumSequenceLength(1)
+        line = self.key_edit.findChild(QLineEdit)
+        if line is not None:                     # Qt no trae su texto en español
+            line.setPlaceholderText("Haz clic y pulsa la combinación…")
         self.key_edit.editingFinished.connect(self._key_edited)
         save = QPushButton("Guardar")
         save.clicked.connect(self.save_hotkey)
@@ -170,6 +205,14 @@ class VoiceTab(QWidget):
                 combo.addItem("—", None)
             combo.setCurrentIndex(max(0, combo.findData(vcfg.get(key))))
             combo.blockSignals(False)
+        vad = nm_vad.load()
+        if isinstance(vad, nm_vad.SileroVad):
+            self.vad_label.setText(f"✓ Silero ({vad.kind}, el que trae faster-whisper)")
+            self.vad_label.setStyleSheet(OK)
+        else:
+            self.vad_label.setText("Por energía: no encuentro Silero (viene con faster-whisper). "
+                                   "Funciona, pero con ruido de fondo se equivoca más.")
+            self.vad_label.setStyleSheet("color:#b08800")
         self.mic_btn.setEnabled(not missing and ok and bool(self.stt_combo.currentData()))
         self.play_btn.setEnabled(not missing and ok and bool(self.tts_combo.currentData()))
         self._save()
@@ -179,7 +222,9 @@ class VoiceTab(QWidget):
         vcfg.pop("speak", None)
         vcfg.update(speak_mode=self.speak_combo.currentData() or "voice",
                     stt=self.stt_combo.currentData() or "",
-                    tts=self.tts_combo.currentData() or "")
+                    tts=self.tts_combo.currentData() or "",
+                    hf_sensitivity=self.hf_sens.currentData() or "normal",
+                    hf_silence_ms=int(self.hf_pause.currentData() or 800))
         save_config(self.cfg)
         if self.speaker:
             self.speaker.set_voice(vcfg["tts"])

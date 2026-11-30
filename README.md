@@ -195,11 +195,13 @@ Tener un asistente de IA propio, privado y local que:
 - **Estado**: programas (faster-whisper, piper-tts), audio y modelos, en verde o en rojo con lo que falta; accesos a Descargas → Voz y a la carpeta de voces.
 - **Escuchar**: modelo de Whisper y **prueba de micrófono** (mantener pulsado; muestra lo que ha entendido).
 - **Hablar**: voz de Piper, cuándo leer y **«▶ Escuchar esta voz»**.
+- **Manos libres**: sensibilidad (baja, normal, alta), pausa para enviar (0,6 a 1,6 s) y qué detector de voz se usa (Silero o, sin él, por energía).
 - **Atajo para hablar**: la combinación se elige aquí, con aviso si está ocupada.
 - Al salir de la pestaña se cortan las pruebas.
 
 ### Voz (pulsar para hablar)
 - Grabación desde el micrófono (Qt Multimedia) con medidor de nivel.
+- **Manos libres** («🎧 Manos libres» en los asistentes): escucha sin pulsar nada y, cuando terminas de hablar, transcribe y envía. Detecta la voz con **Silero**, el modelo que ya trae faster-whisper, en streaming por trozos de 32 ms (sin él, por energía). Guarda 0,3 s de antes para no cortar el principio, descarta golpes y toses, y corta las frases de más de 30 s. No escucha mientras el asistente piensa, transcribe o lee en voz alta (no se oye a sí mismo). Un solo asistente a la vez.
 - Transcripción con **Whisper** (`faster-whisper`, en CPU, int8), en español.
 - Respuesta leída en voz alta con **Piper** (CPU), **frase a frase** según llega del modelo.
 - **Cuándo leer** (desplegable junto al micrófono):
@@ -239,6 +241,7 @@ blender_bridge/       Extensión de Blender «Local AI Bridge» (manifest + __in
 blender_docs/         Documentación de Blender (API + manual, 28 MB) y su buscador (Blender Lab MCP)
 LICENSE, NOTICE.md    GPL-3.0-or-later y componentes de terceros
 nm_voice.py           Grabación, Whisper, Piper, reproducción, troceado en frases
+nm_vad.py             Detección de voz para manos libres (Silero en streaming o por energía) y frases. Sin Qt.
 nm_keys.py            Teclas pulsadas ahora mismo en X11 (para mantener pulsado el atajo). Sin Qt.
 nm_talk.py            Cliente rápido de los atajos --talk y --do (sin Qt).
 nm_hotkey.py          Atajo global de la app en X11 (XGrabKey, pulsar y soltar). Sin Qt.
@@ -338,7 +341,7 @@ Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, 
 - **Pedir tareas**, por ejemplo: *"ordena las fotos de Imágenes en carpetas por año y mes"* (con la fecha de la foto, no la de descarga), *"renombra las fotos del móvil por fecha"*, *"busca duplicados en Descargas y manda las copias a la papelera"*, *"resúmeme el PDF de la factura"*, *"¿qué dice el acta.docx sobre el presupuesto?"*, *"suma la columna de gastos de cuentas.xlsx"*, *"ordena la música en carpetas por artista y álbum"*, *"renombra las canciones como «pista - título»"*, *"¿cuántos .py hay en Descargas?"*, *"añade un docstring a la función X de rig.py"* , *"clasifica los png de Imágenes entre cálidos y fríos y sepáralos en carpetas"* o, con visión, *"ordena las fotos de Imágenes en carpetas por tipo de animal"*. Con Blender: *"¿qué huesos del rig no deforman y no tienen custom shape?"*, *"pon rotación XYZ a todos los huesos de los dedos"* o *"ejecuta mi operador de reset de pose"*.
 - **Revisar el plan**: desmarcar lo que no se quiera, ver los *diffs* con doble clic y pulsar **Aplicar**.
 - **Deshacer** la última tanda si algo no ha quedado bien.
-- **Voz**: mantener pulsado 🎤 mientras se habla, o mantener pulsado el atajo de voz.
+- **Voz**: mantener pulsado 🎤 mientras se habla, mantener pulsado el atajo de voz o activar «🎧 Manos libres» y hablar sin pulsar nada.
 - **Órdenes rápidas**: en la pestaña Órdenes, por voz o desde cualquier asistente: *"abre la calculadora"*, *"pon YouTube Music"*, *"busca lofi en YouTube Music"*, *"pausa la música"*, *"sube el volumen"*.
 
 Atajo de voz: pestaña **Voz** → «Atajo para hablar». Pulsa la combinación (p. ej. Super+H, que Qt muestra como «Meta+H») y acepta.
@@ -403,6 +406,7 @@ Argumentos con los que se lanza `llama-server`:
 - **Comparación con el servidor MCP de Blender Lab**: su add-on ejecuta cualquier código que reciba por el socket, sin clave, y sus herramientas son fragmentos de código que manda el servidor MCP. Aquí las consultas están dentro del puente, el socket exige clave y el código del modelo solo se ejecuta tras aprobarlo. Del add-on oficial (GPL-3.0-or-later, como este) se han adaptado el filtro de operadores y `sys.exit`, la salida duplicada a la consola, el temporizador adaptativo y la orden de terminal para el modo en segundo plano. Los dos add-ons pueden convivir (puertos distintos).
 - **Blender: mirar sí, cambiar solo con permiso**: un script de Blender puede hacer cualquier cosa en el PC, no solo en la escena. Por eso el modelo solo ejecuta libremente consultas cuyo código está en la extensión, y todo script u operador pasa por el plan. En la extensión hay un interruptor para desactivar la ejecución del todo.
 - **Voz en CPU**: la VRAM queda entera para el modelo de texto.
+- **Manos libres sin cancelación de eco**: mientras el asistente lee en voz alta no se escucha, en vez de intentar separar su voz de la tuya. Más simple y sin falsos envíos con altavoces.
 - **Pulsar para hablar antes que manos libres**: más fiable, nunca se activa sola.
 - **Audio comprobado en un proceso aparte**: un fallo de Qt Multimedia no puede tumbar la app.
 - **Hilos sin padre con `QThread.finished`** para el hash y la extracción: nunca se destruye un hilo que sigue vivo.
@@ -468,7 +472,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 398 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 415 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -506,6 +510,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Pestaña Voz: modelos y voces en sus listas, guardar la configuración, la voz nueva llega a los asistentes, sin modelos o sin programas (y lo que dicen los asistentes), ajuste antiguo de lectura migrado, prueba de micrófono (también demasiado corta) y de voz, salir de la pestaña corta la prueba, «⚙ Voz» de los asistentes y el atajo (guardar, ocupado, quitar, aviso al abrir).
 - Atajo de voz del escritorio: teclas pulsadas y soltadas en un servidor X real (Xvfb con XTest), sin pantalla; mantener pulsado y soltar (también soltando solo una tecla), repeticiones ignoradas, vuelta a pulsar dos veces sin teclas, el botón 🎤 corta el modo mantener, con el temporizador de verdad; cliente rápido (mensajes, app abierta y cerrada, contra un `QLocalServer` real con el socket solo para el usuario) y ruta del socket.
 - Documentos: Word (párrafos, tabuladores, saltos, tablas, controles de contenido), Excel (cadenas compartidas y en línea, números, booleanos, huecos, fórmulas sin valor, varias hojas, rutas absolutas), PowerPoint (orden 1, 2, 10 y notas), Writer (espacios, tabuladores, saltos, listas, tablas, sin notas al pie), Calc (celdas y filas repetidas sin expandir las vacías), Impress, EPUB (orden del libro, títulos, entidades, sin estilos ni scripts); dañados, incompletos, XML roto, partes enormes y texto recortado; `read_file` por líneas, caché que se renueva si cambia, formatos antiguos. Comprobado también con archivos de python-docx, openpyxl, python-pptx, odfpy y ebooklib.
+- Manos libres: frases con audio previo y cola, pausas cortas y largas, ruidos cortos descartados, frases demasiado largas, trozos de cualquier tamaño, detector por energía (aprende el ambiente y se adapta si sube el ruido), Silero v6/v5/v4 en streaming con un modelo simulado (contexto y estado entre trozos), sin Silero, grabador en modo continuo (muestras cortadas entre trozos); en la ventana: de punta a punta, no escucha mientras habla o justo después, un solo asistente, silencio y golpes que no envían, ajustes de la pestaña Voz aplicados al momento y error de audio. Comprobado también con voz real en español con Silero: tres frases, tres envíos, sin falsos cortes en una pausa de 0,5 s y con ruido de fondo.
 - Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
 
 ```bash
@@ -521,13 +526,14 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 - **ModelScope real**: el formato de su API se ha implementado según su documentación y clientes existentes y se ha probado contra un servidor simulado, pero no contra modelscope.cn. Comprobar que lista y descarga (y que los repos del catálogo existen allí: si no, la fila dice «No está en esta fuente»).
 - Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
+- **Manos libres con un micrófono real**: la sensibilidad y la pausa para enviar por defecto, el ruido de fondo de una habitación y el eco con altavoces.
 - **PDF reales**: facturas, manuales y escaneados (no hay OCR: un escaneado sale sin texto), y lo que tarda uno de cientos de páginas.
 - **Fechas con fotos reales**: HEIC de móvil (el EXIF se busca en los primeros 2 MB), RAW de cámaras, vídeos de móvil (algunas cámaras guardan la hora local en vez de UTC y saldrían desplazados) y la velocidad de `find_duplicates` en una carpeta grande.
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.21** (leer documentos de Office, LibreOffice y EPUB).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.22** (modo manos libres).
 
 ## Desarrollo y versiones
 
@@ -562,7 +568,7 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 
 - [x] Probar la voz de principio a fin en un equipo real.
 - [x] Voz propia: usar una voz de **Piper** entrenada aparte, para que siga yendo por CPU.
-- [ ] Modo **manos libres** con detección de voz (Silero VAD).
+- [x] Modo **manos libres** con detección de voz (Silero VAD).
 - [x] Mostrar en el chat la respuesta según llega (*streaming* visual).
 - [x] Batería de pruebas automatizadas (`pytest`).
 - [x] Repositorio git, versionado y changelog.
