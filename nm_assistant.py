@@ -4,6 +4,7 @@ Pestaña Asistente: chat con el modelo + herramientas de archivos + plan de camb
 import html
 import json
 import re
+import time
 import subprocess
 import urllib.error
 import urllib.request
@@ -11,7 +12,7 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QPlainTextEdit,
                                QRadioButton, QTabWidget, QDialog, QDialogButtonBox, QFileDialog, QGroupBox, QInputDialog,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -37,6 +38,44 @@ MAX_STEPS = 20
 AUTO_MAX_STEPS = 80             # pasos por mensaje en modo autónomo
 TOOLS_CHARS = len(json.dumps(TOOLS_SCHEMA))
 THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+LIVE_EVERY = 0.05                   # s entre actualizaciones del texto en curso del chat
+
+
+class ThinkSplitter:
+    """Separa <think>…</think> del texto que llega en trozos, aunque una etiqueta llegue
+    partida entre dos trozos. feed() devuelve [(tipo, texto)], tipo content|reasoning."""
+    OPEN, CLOSE = "<think>", "</think>"
+
+    def __init__(self):
+        self.inside, self.buf = False, ""
+
+    def _kind(self) -> str:
+        return "reasoning" if self.inside else "content"
+
+    def feed(self, piece: str) -> list[tuple[str, str]]:
+        self.buf += piece
+        out = []
+        while self.buf:
+            tag = self.CLOSE if self.inside else self.OPEN
+            i = self.buf.find(tag)
+            if i >= 0:
+                if i:
+                    out.append((self._kind(), self.buf[:i]))
+                self.buf = self.buf[i + len(tag):]
+                self.inside = not self.inside
+                continue
+            keep = next((k for k in range(min(len(tag) - 1, len(self.buf)), 0, -1)
+                         if tag.startswith(self.buf[-k:])), 0)   # posible etiqueta a medias
+            if len(self.buf) > keep:
+                out.append((self._kind(), self.buf[:len(self.buf) - keep]))
+            self.buf = self.buf[len(self.buf) - keep:]
+            break
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        out = [(self._kind(), self.buf)] if self.buf else []
+        self.buf = ""
+        return out
 
 
 # ================================================================ prompt
@@ -389,6 +428,7 @@ class AgentWorker(QThread):
     event = Signal(str, str)        # tipo (assistant|tool|error|info), texto
     planChanged = Signal()
     sentence = Signal(str)          # frase completa para leer en voz alta
+    delta = Signal(str, str)        # texto en curso: content|reasoning|tool, texto
 
     def __init__(self, url: str, messages: list, tools: FileTools, reasoning: bool,
                  parent=None, speak: bool = False, sampling: dict | None = None,
@@ -406,6 +446,27 @@ class AgentWorker(QThread):
         self.stop_flag = False
         self.stream = True
         self.splitter = SentenceSplitter()
+        self._pending: list[tuple[str, str]] = []
+        self._last_live = 0.0
+
+    def _live(self, kind: str, text: str):
+        """Acumula texto en curso y lo manda al chat como mucho cada LIVE_EVERY s."""
+        if text:
+            self._pending.append((kind, text))
+        if self._pending and time.monotonic() - self._last_live >= LIVE_EVERY:
+            self._flush_live()
+
+    def _flush_live(self):
+        merged: list[list[str]] = []
+        for kind, text in self._pending:
+            if merged and merged[-1][0] == kind and kind != "tool":
+                merged[-1][1] += text
+            else:
+                merged.append([kind, text])
+        self._pending = []
+        self._last_live = time.monotonic()
+        for kind, text in merged:
+            self.delta.emit(kind, text)
 
     def _post(self, body: dict) -> dict:
         if self.stream:
@@ -437,6 +498,7 @@ class AgentWorker(QThread):
             self.url, data=json.dumps({**body, "stream": True}).encode(),
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
         content, calls = [], {}
+        think = ThinkSplitter()
         with urllib.request.urlopen(req, timeout=900) as r:
             for raw in r:
                 line = raw.decode("utf-8", "replace").strip()
@@ -452,9 +514,13 @@ class AgentWorker(QThread):
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
+                if delta.get("reasoning_content"):
+                    self._live("reasoning", delta["reasoning_content"])
                 piece = delta.get("content")
                 if piece:
                     content.append(piece)
+                    for kind, text in think.feed(piece):
+                        self._live(kind, text)
                     if self.speak:
                         for s in self.splitter.feed(piece):
                             self.sentence.emit(s)
@@ -465,11 +531,16 @@ class AgentWorker(QThread):
                         slot["id"] = tc["id"]
                     fn = tc.get("function") or {}
                     if fn.get("name"):
+                        if not slot["function"]["name"]:
+                            self._live("tool", fn["name"])
                         slot["function"]["name"] += fn["name"]
                     if fn.get("arguments"):
                         slot["function"]["arguments"] += fn["arguments"]
                 if self.stop_flag:
                     break
+        for kind, text in think.flush():
+            self._live(kind, text)
+        self._flush_live()
         if self.speak:
             for s in self.splitter.flush():
                 self.sentence.emit(s)
@@ -557,6 +628,15 @@ class AgentWorker(QThread):
                 msg = self._complete(extra)["choices"][0]["message"]
                 content = THINK_RE.sub("", msg.get("content") or "").strip()
                 calls = msg.get("tool_calls") or []
+                if self.stop_flag:
+                    # detenido a mitad de la respuesta: lo que llegó se queda, pero ninguna
+                    # herramienta se ejecuta (sus argumentos pueden estar cortados)
+                    content = re.sub(r"<think>.*", "", content, flags=re.S).strip()
+                    if content:
+                        self.messages.append({"role": "assistant", "content": content})
+                        self.event.emit("assistant", content)
+                    self.event.emit("info", "Detenido.")
+                    return
                 entry = {"role": "assistant", "content": content}
                 if calls:
                     entry["tool_calls"] = calls
@@ -1359,7 +1439,78 @@ class AssistantTab(QWidget):
                 if f["enabled"] and Path(f["path"]).is_dir()]
 
     # ------------------------------------------------------------- chat
+    LIVE_TAIL = 800             # caracteres del razonamiento en curso que se ven
+
+    def _on_delta(self, kind: str, text: str):
+        """Texto que llega del modelo: se va mostrando en un bloque «en curso»."""
+        live = getattr(self, "_live", None)
+        if live is None:
+            sb = self.chat.verticalScrollBar()
+            at_bottom = sb.value() >= sb.maximum() - 4
+            self.chat.append("")
+            cur = QTextCursor(self.chat.document())
+            cur.movePosition(QTextCursor.End)
+            live = self._live = {"start": cur.block().position(), "content": "",
+                                 "reasoning": "", "tools": [], "t0": time.monotonic(),
+                                 "t_end": None}
+            if at_bottom:
+                sb.setValue(sb.maximum())
+        if kind == "tool":
+            live["tools"].append(text)
+        else:
+            if kind == "content" and live["reasoning"] and live["t_end"] is None:
+                live["t_end"] = time.monotonic()
+            live[kind] = live.get(kind, "") + text
+        self._render_live()
+
+    def _live_html(self) -> str:
+        live = self._live
+        parts = []
+        if live["reasoning"].strip():
+            r = live["reasoning"].strip()
+            if len(r) > self.LIVE_TAIL:
+                r = "…" + r[-self.LIVE_TAIL:]
+            parts.append("<div style='color:#999; font-style:italic; font-size:small'>💭 "
+                         + html.escape(r).replace("\n", "<br>") + "</div>")
+        if live["content"].strip():
+            t = html.escape(live["content"].lstrip()).replace("\n", "<br>")
+            parts.append(f"<p><b style='color:#2e7dd7'>Asistente:</b> {t}"
+                         "<span style='color:#2e7dd7'>▍</span></p>")
+        for name in live["tools"]:
+            parts.append(f"<div style='color:#888; font-size:small'>🔧 {html.escape(name)}…</div>")
+        return "".join(parts) or "<span style='color:#999'>▍</span>"
+
+    def _render_live(self):
+        sb = self.chat.verticalScrollBar()
+        at_bottom = sb.value() >= sb.maximum() - 4
+        cur = QTextCursor(self.chat.document())
+        cur.setPosition(self._live["start"])
+        cur.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+        cur.removeSelectedText()
+        cur.insertHtml(self._live_html())
+        if at_bottom:                     # si estás leyendo más arriba, no te mueve
+            sb.setValue(sb.maximum())
+
+    def _end_live(self):
+        """Quita el bloque en curso; lo sustituye el mensaje definitivo."""
+        live = getattr(self, "_live", None)
+        if live is None:
+            return
+        self._live = None
+        cur = QTextCursor(self.chat.document())
+        cur.setPosition(live["start"])
+        cur.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+        cur.removeSelectedText()
+        if live["start"] > 0:
+            cur.deletePreviousChar()          # el párrafo vacío que abrió el bloque
+        if live["reasoning"].strip():
+            secs = (live["t_end"] or time.monotonic()) - live["t0"]
+            self.chat.append(f"<div style='color:#999; font-size:small'>💭 Ha razonado "
+                             f"{max(1, round(secs))} s</div>")
+
     def _chat(self, kind: str, text: str):
+        if kind != "user":
+            self._end_live()
         t = html.escape(text).replace("\n", "<br>")
         if kind == "user":
             h = f"<p style='margin-top:10px'><b>Tú:</b> {t}</p>"
@@ -1473,6 +1624,7 @@ class AssistantTab(QWidget):
         if speak:
             self.worker.sentence.connect(self.speaker.say)
         self.worker.event.connect(self._chat)
+        self.worker.delta.connect(self._on_delta)
         self.worker.planChanged.connect(self._refresh_plan)
         self.worker.finished.connect(self._worker_done)
         self._set_busy(True)
@@ -1480,6 +1632,7 @@ class AssistantTab(QWidget):
         self.worker.start()
 
     def _worker_done(self):
+        self._end_live()
         self._set_busy(False)
         self._refresh_plan()
         new = [e for e in self.tools.plan
@@ -1555,6 +1708,7 @@ class AssistantTab(QWidget):
         if self.worker and self.worker.isRunning():
             return
         self.messages = []
+        self._live = None
         self.chat.clear()
         self.tools.plan.clear()
         self._refresh_plan()

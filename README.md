@@ -140,7 +140,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Muestreo por modelo**: temperatura y demás parámetros según la familia (Nemotron, Qwen) y el modo, y `enable_thinking` explícito en cada petición.
 - **Contexto personal** (`contexto.md`) editable con el botón «Mi contexto…». Lo usan los dos asistentes.
 - **Gestión del contexto del modelo**: recorta los resultados antiguos, olvida los turnos más viejos si hace falta y, si el servidor rechaza la petición por tamaño, recalibra su estimación y reintenta.
-- Respuestas en *streaming* (SSE), con vuelta automática al modo normal si el servidor no lo admite.
+- Respuestas en *streaming* (SSE), con vuelta automática al modo normal si el servidor no lo admite. **La respuesta se ve según llega**: un bloque «en curso» con cursor ▍, el razonamiento atenuado (`reasoning_content` o `<think>`) y la herramienta que va a usar en cuanto la elige («🔧 list_dir…»). Al terminar se sustituye por el mensaje normal y queda «💭 Ha razonado N s». Se actualiza como mucho cada 50 ms y solo baja el scroll si estabas abajo del todo. Detener a mitad no ejecuta la herramienta que se estaba pidiendo.
 
 ### Pestaña Asistente de Blender
 - **Cabecera**: estado de Blender (versión, «🛡 aislado» o «⚠ sin aislar», archivo, modo y objeto activo), modo **Propuestas / 🤖 Autónomo**, casilla **🛡 Aislar** y los botones **Abrir Blender**, **Abrir .blend…** (si el archivo está fuera de las carpetas de trabajo y Blender va aislado, ofrece añadir su carpeta), **Instalar en Blender**, **Mi contexto…** (abre `contexto_blender.md`: cómo trabajas en Blender, cómo empiezan tus scripts, cómo nombras huesos y objetos y reglas para el asistente) y ⚙ (ejecutable).
@@ -449,7 +449,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Lectura y edición de archivos.
 - `contexto.md`.
 
-**Pruebas automáticas (`pytest`, 354 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 361 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -482,6 +482,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Duplicados: por contenido y no por nombre, mismo principio y final pero distinto en medio, archivos vacíos, enlaces duros y simbólicos, ocultos, `min_size`, no recursivo; elección de la copia (nombres de copia, más antigua, más nueva, primera, `keep_folder`); proponer y aplicar; no se aplica si la copia que se queda cambia, desaparece o va también a la papelera; archivos que ya tienen cambios en el plan; Detener y avance; herramientas solo en la pestaña de archivos.
 - PDF (con pypdf, en un proceso aparte): texto y metadatos, rango de páginas, PDF largo por partes, escaneado, con contraseña, dañado, límite de tiempo y sin pypdf; los archivos de texto siguen igual. Comprobado también con PDF reales de 23 a 40 páginas.
 - Metadatos: ID3 v2.2, v2.3 (UTF-16), v2.4 (UTF-8) y v1, géneros numéricos, cabecera rota; FLAC, OGG (comentario repartido en varios segmentos), Opus y M4A; docx, odt y epub, zip roto, XML roto y demasiado grande. Comprobado también con archivos de ffmpeg y python-docx. `file_metadata` de una carpeta y de un archivo, renombrar con plantilla (formato de pista, «/» en un valor, segunda pasada sin cambios, plantillas no válidas, campos que faltan) y ordenar (artista/álbum, autor, recursivo sin cambios, «..» en un valor).
+- Respuesta según llega: `<think>` partido en cualquier punto (también carácter a carácter, sin cerrar o con algo que no es la etiqueta), el worker contra un servidor SSE simulado (razonamiento, herramienta, respuesta), actualizaciones agrupadas, Detener a mitad de una llamada a herramienta sin ejecutarla, el bloque en curso en la ventana (mensaje final una sola vez, sin cursor ni huecos, aviso de razonamiento, paso solo con herramientas, terminar sin mensaje final, conversación nueva) y de punta a punta con la ventana.
 - Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
 
 ```bash
@@ -504,7 +505,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.16** (contexto propio del asistente de Blender).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.17** (la respuesta se ve en el chat según llega).
 
 ## Desarrollo y versiones
 
@@ -540,7 +541,7 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [ ] Probar la voz de principio a fin en un equipo real y ajustar la latencia.
 - [ ] Voz propia: entrenar una voz de **Piper** clonada a partir de las voces «cálida» y «narradora» de Qwen3-TTS VoiceDesign, para que siga yendo por CPU.
 - [ ] Modo **manos libres** con detección de voz (Silero VAD).
-- [ ] Mostrar en el chat la respuesta según llega (*streaming* visual).
+- [x] Mostrar en el chat la respuesta según llega (*streaming* visual).
 - [x] Batería de pruebas automatizadas (`pytest`).
 - [x] Repositorio git, versionado y changelog.
 - [ ] Empaquetado (`.deb` o AppImage) y actualización desde la propia app.

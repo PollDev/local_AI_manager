@@ -2,7 +2,12 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### 1.16
+### 1.17
+- **La respuesta se ve en el chat según llega**, en las dos pestañas de asistente: un bloque «en curso» con cursor ▍ que se sustituye por el mensaje normal al terminar.
+  - El razonamiento (`reasoning_content` o `<think>…</think>` dentro del texto, aunque la etiqueta llegue partida) se ve atenuado mientras dura; al terminar queda «💭 Ha razonado N s».
+  - La herramienta que va a usar el modelo aparece en cuanto la elige («🔧 list_dir…»).
+  - Se actualiza como mucho cada 50 ms y solo baja el scroll si estabas abajo del todo.
+- **Detener a mitad de una respuesta** ya no ejecuta la herramienta que se estaba pidiendo (sus argumentos podían estar cortados): se queda el texto que llegó y «Detenido.».
 - **Contexto propio del asistente de Blender** (`contexto_blender.md`): su botón «Mi contexto…» abre ese archivo, con secciones para cómo trabajas en Blender, cómo empiezan tus scripts, cómo nombras huesos y objetos y reglas para el asistente. El asistente de Blender lo usa junto con `contexto.md`; el de archivos no lo carga.
 - **Prompt de Blender genérico**: ya no supone nada del usuario ni trae unos encabezados de script fijos. Sigue los del contexto del usuario si los hay; si no, empieza por `import bpy` y toma el objeto activo o la selección. Las recetas de la API de datos (crear un armature, skinning) siguen igual.
 - **Si tenías tus encabezados en el prompt de antes**: cópialos en «Mi contexto…» de la pestaña de Blender, en «Cómo empiezan mis scripts».
