@@ -202,6 +202,7 @@ Tener un asistente de IA propio, privado y local que:
 - Botón **Callar**. Ponerse a hablar o enviar un mensaje nuevo también interrumpe la lectura.
 - **Atajo global**: `local-ai-manager --talk` (una pulsación para empezar y otra para terminar). En una pestaña de asistente, lo que es una orden rápida se ejecuta y lo demás va al asistente; en Servidor u Órdenes, todo va a las órdenes.
 - El audio se comprueba antes en un proceso aparte: si falla, la voz se desactiva y el resto de la app sigue funcionando.
+- **Voces propias**: cualquier voz de Piper (el `.onnx` con su `.onnx.json`) que pongas en `~/models/voz/piper/` aparece en el selector, también una que hayas entrenado tú.
 
 ## Arquitectura
 
@@ -448,6 +449,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Asistente: listados, búsquedas, propuestas, aplicar y deshacer con el modelo real.
 - Lectura y edición de archivos.
 - `contexto.md`.
+- Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte.
 
 **Pruebas automáticas (`pytest`, 361 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
@@ -498,7 +500,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 - **ModelScope real**: el formato de su API se ha implementado según su documentación y clientes existentes y se ha probado contra un servidor simulado, pero no contra modelscope.cn. Comprobar que lista y descarga (y que los repos del catálogo existen allí: si no, la fila dice «No está en esta fuente»).
 - Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
-- Toda la parte de voz: grabación, reproducción, Whisper y Piper con modelos reales, latencia, atajo `--talk` en Cinnamon.
+- Voz: el atajo global `--talk` en Cinnamon.
 - **PDF reales**: facturas, manuales y escaneados (no hay OCR: un escaneado sale sin texto), y lo que tarda uno de cientos de páginas.
 - **Fechas con fotos reales**: HEIC de móvil (el EXIF se busca en los primeros 2 MB), RAW de cámaras, vídeos de móvil (algunas cámaras guardan la hora local en vez de UTC y saldrían desplazados) y la velocidad de `find_duplicates` en una carpeta grande.
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
@@ -538,8 +540,8 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 
 ## Hoja de ruta
 
-- [ ] Probar la voz de principio a fin en un equipo real y ajustar la latencia.
-- [ ] Voz propia: entrenar una voz de **Piper** clonada a partir de las voces «cálida» y «narradora» de Qwen3-TTS VoiceDesign, para que siga yendo por CPU.
+- [x] Probar la voz de principio a fin en un equipo real.
+- [x] Voz propia: usar una voz de **Piper** entrenada aparte, para que siga yendo por CPU.
 - [ ] Modo **manos libres** con detección de voz (Silero VAD).
 - [x] Mostrar en el chat la respuesta según llega (*streaming* visual).
 - [x] Batería de pruebas automatizadas (`pytest`).
