@@ -42,6 +42,57 @@ THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 LIVE_EVERY = 0.05                   # s entre actualizaciones del texto en curso del chat
 
 
+COMPACT_MARK = "[resultado antiguo resumido: vuelve a llamar a la herramienta si necesitas más]"
+
+
+def _shrink(v, items: int, chars: int):
+    if isinstance(v, list):
+        out = [_shrink(x, items, chars) for x in v[:items]]
+        if len(v) > items:
+            out.append(f"… (+{len(v) - items} más)")
+        return out
+    if isinstance(v, dict):
+        keys = list(v)
+        out = {k: _shrink(v[k], items, chars) for k in keys[:items * 2]}
+        if len(keys) > items * 2:
+            out["…"] = f"+{len(keys) - items * 2} claves más"
+        return out
+    if isinstance(v, str) and len(v) > chars:
+        return v[:chars] + "…"
+    return v
+
+
+def compact_result(content: str, limit: int) -> str:
+    """Resume un resultado de herramienta respetando su estructura: los totales y los
+    primeros elementos de cada lista se conservan enteros, en vez de cortar el JSON a ciegas
+    (cortar a ciegas perdía los nombres de las carpetas y el modelo se los inventaba)."""
+    try:
+        data = json.loads(content)
+    except ValueError:
+        data = None
+    if isinstance(data, (dict, list)):
+        for items, chars in ((15, 300), (8, 160), (4, 80), (2, 40)):
+            out = json.dumps(_shrink(data, items, chars), ensure_ascii=False)
+            if len(out) <= limit:
+                return out + " " + COMPACT_MARK
+    return content[:limit] + " …" + COMPACT_MARK
+
+
+DICT_EXTS = ("py|txt|pdf|zip|patch|md|json|blend|png|jpe?g|gif|webp|mp3|mp4|wav|ogg|flac|"
+             "csv|xlsx?|docx?|odt|ods|pptx?|epub|sh|html?|css|js|yaml|yml|toml|ini|log|"
+             "tar|gz|7z|rar|svg|mkv|avi|mov|fbx|obj|glb|gltf|exe|deb|appimage")
+
+
+def normalize_dictation(text: str) -> str:
+    """Arregla lo que la voz no sabe escribir: «patch barra baja local» → «patch_local»,
+    «notas punto txt» → «notas .txt». La extensión no se pega a la palabra anterior porque
+    no se sabe si es parte del nombre («cuántos punto zip hay»); el modelo y search ya
+    tratan el espacio y el punto como equivalentes."""
+    t = re.sub(r"\s*\b(?:barra baja|gui[oó]n bajo)\b\s*", "_", text, flags=re.I)
+    return re.sub(r"\bpunto\s+(" + DICT_EXTS + r")\b", lambda m: "." + m.group(1).lower(),
+                  t, flags=re.I)
+
+
 class ThinkSplitter:
     """Separa <think>…</think> del texto que llega en trozos, aunque una etiqueta llegue
     partida entre dos trozos. feed() devuelve [(tipo, texto)], tipo content|reasoning."""
@@ -243,6 +294,9 @@ Carpetas permitidas (solo puedes ver y modificar dentro de estas):
 
 Reglas:
 1. Antes de proponer cambios, mira el contenido real con list_dir o search. Nunca inventes nombres de archivo.
+1.1. CARPETAS Y ARCHIVOS: list_dir devuelve 'folders' (carpetas, acaban en /) y 'files' por separado. Algo es una carpeta solo si la herramienta lo dice; un nombre con extensión (.patch, .zip, .pdf…) es un archivo. Para ver solo las carpetas usa kind='folders'.
+1.2. NOMBRES DICTADOS: el usuario a menudo habla por voz y los nombres llegan deformados ("barra baja" es _, "punto patch" es .patch, palabras mal oídas). Si te nombra una carpeta o archivo que no existe tal cual, búscalo con search (o mira la lista de list_dir) y, si hay uno parecido, pregúntale "¿te refieres a …?" antes de proponer nada. No crees una carpeta nueva con un nombre dictado sin haberlo comprobado; si propose_mkdir te avisa de una parecida (similar_existing), pregunta.
+1.3. Nunca pidas al usuario que liste o busque él: tú tienes las herramientas. Si un resultado antiguo aparece recortado o ya no lo recuerdas bien, vuelve a llamar a la herramienta.
 2. No puedes modificar nada directamente: solo PROPONER cambios con las herramientas propose_*. \
 El usuario revisará el plan y decidirá si aplicarlo.
 3. Usa siempre rutas absolutas.
@@ -572,11 +626,11 @@ class AgentWorker(QThread):
         users = [i for i, m in enumerate(self.messages) if m["role"] == "user"]
         last_user = users[-1] if users else 0
         for i, m in enumerate(self.messages):
-            if m["role"] != "tool":
+            if m["role"] != "tool" or m["content"].endswith(COMPACT_MARK):
                 continue
-            limit = 400 if i < last_user else (2500 if hard else None)
+            limit = 1200 if i < last_user else (2500 if hard else None)
             if limit and len(m["content"]) > limit:
-                m["content"] = m["content"][:limit] + " …[recortado para ahorrar contexto]"
+                m["content"] = compact_result(m["content"], limit)
         budget = self.n_ctx - self.max_tokens - 512
         while self._estimate_tokens() > budget:
             users = [i for i, m in enumerate(self.messages) if m["role"] == "user"]
@@ -1555,7 +1609,7 @@ class AssistantTab(QWidget):
         if cmds is not None and self._fast_command(text, voice=True):
             return
         self._set_voice_status("Pensando…")
-        self.input.setText(text)
+        self.input.setText(normalize_dictation(text))
         self.send(voice=True)
 
     def _on_speaking(self, speaking: bool):

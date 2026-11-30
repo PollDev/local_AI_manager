@@ -102,8 +102,8 @@ Tener un asistente de IA propio, privado y local que:
 - Chat con el modelo mediante *tool calling* (API compatible con OpenAI de `llama-server`).
 - **Carpetas permitidas**: unas por defecto (Descargas activada; Documentos, Imágenes y Escritorio desactivadas) y otras que añade el usuario. Se pueden activar y desactivar en cada momento. No se permite ni `/` ni la carpeta personal completa.
 - **Herramientas de lectura** (el modelo las usa libremente):
-  - `list_dir`: listado con totales exactos y recuento por extensión, aunque la lista se muestre recortada.
-  - `search`: búsqueda recursiva que no distingue mayúsculas y trata espacios, `_`, `-` y `.` como equivalentes.
+  - `list_dir`: listado con **las carpetas y los archivos por separado** (primero las carpetas), totales exactos y recuento por extensión, aunque la lista se muestre recortada. `kind="folders"` lista solo las carpetas.
+  - `search`: búsqueda recursiva que no distingue mayúsculas y trata espacios, `_`, `-` y `.` como equivalentes, solo de carpetas o de archivos si se pide. Si no encuentra nada, **sugiere nombres parecidos** (sin tildes, mayúsculas ni separadores, y sin los símbolos dichos en voz alta como «barra baja»).
   - `file_info` y `read_file` (archivos de texto; los largos, por partes).
   - `read_file` con un **documento**: el texto de Word, Excel y PowerPoint (`.docx`, `.xlsx`, `.pptx`), LibreOffice (`.odt`, `.ods`, `.odp`) y EPUB, por líneas como un texto. Las tablas de Word salen como `| celda | celda |`; las hojas, una sección por hoja con las celdas separadas por tabuladores; las presentaciones, una sección por diapositiva con sus notas; los EPUB, los capítulos en orden. Sin dependencias y con límites contra archivos hechos a propósito. Un `.doc`/`.xls`/`.ppt` antiguo dice que hay que guardarlo en el formato nuevo.
   - `read_file` con un **PDF**: el texto por páginas (`start_page`/`end_page`), con título, autor y fecha. Dice si el PDF no tiene texto (escaneado), si tiene contraseña o si está dañado. Lo lee **pypdf en un proceso aparte**, con límite de memoria (1,5 GB) y de tiempo (60 s).
@@ -119,7 +119,7 @@ Tener un asistente de IA propio, privado y local que:
   - La categoría se fuerza con un **esquema JSON** (`response_format`) y se vuelve a comprobar en el código: aunque una imagen tenga texto con instrucciones, el resultado solo puede ser una de las categorías. Las descripciones libres llegan marcadas como datos de la imagen.
   - Avance en el chat («Mirando imágenes… 12/40») y **Detener** corta el lote. Si el servidor resulta no tener visión, se para en la primera imagen.
 - **Herramientas de escritura** (solo **proponen**, no ejecutan):
-  - `propose_rename`, `propose_move`, `propose_mkdir` y `propose_trash`.
+  - `propose_rename`, `propose_move`, `propose_mkdir` y `propose_trash`. **`propose_mkdir` no propone una carpeta si ya hay otra con un nombre casi igual** (pide preguntar al usuario; `force` para crearla igualmente), y mover a una carpeta que no existe dice qué carpetas parecidas sí existen.
   - `propose_rename_pattern` y `propose_move_pattern` para operaciones en lote; `propose_move_files` para mover una lista concreta.
   - `propose_rename_by_date` (p. ej. `2024-05-03_14-22-10.jpg`; formato configurable y opción de conservar el nombre; misma fecha → `_2`, `_3`) y `propose_sort_by_date` (carpetas por año, mes o año/mes) con la fecha real. La fecha de modificación (a menudo la de la descarga o la copia) solo se usa si se pide; los archivos sin fecha propia se quedan como están.
   - `propose_rename_by_metadata` (`{artist} - {title}`, `{track:02} {title}`, `{year} - {author} - {title}`…) y `propose_sort_by_metadata` (`{artist}/{album}`, `{albumartist}/{year} - {album}`, `{author}`…). Los archivos a los que les falta un campo se quedan como están; un «/» dentro de un valor pasa a «-».
@@ -140,7 +140,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Ediciones seguras**: se guarda una copia del original y se mantienen la codificación y los permisos (un `.sh` sigue siendo ejecutable). Si el archivo ha cambiado desde que se propuso la edición, no se sobrescribe. Si un archivo latin-1 va a pasar a UTF-8 porque el texto nuevo no cabe en latin-1, se avisa.
 - **Muestreo por modelo**: temperatura y demás parámetros según la familia (Nemotron, Qwen) y el modo, y `enable_thinking` explícito en cada petición.
 - **Contexto personal** (`contexto.md`) editable con el botón «Mi contexto…». Lo usan los dos asistentes.
-- **Gestión del contexto del modelo**: recorta los resultados antiguos, olvida los turnos más viejos si hace falta y, si el servidor rechaza la petición por tamaño, recalibra su estimación y reintenta.
+- **Gestión del contexto del modelo**: resume los resultados antiguos respetando su estructura (conserva los totales y los primeros elementos de cada lista enteros, y dice cuántos faltan), olvida los turnos más viejos si hace falta y, si el servidor rechaza la petición por tamaño, recalibra su estimación y reintenta.
 - Respuestas en *streaming* (SSE), con vuelta automática al modo normal si el servidor no lo admite. **La respuesta se ve según llega**: un bloque «en curso» con cursor ▍, el razonamiento atenuado (`reasoning_content` o `<think>`) y la herramienta que va a usar en cuanto la elige («🔧 list_dir…»). Al terminar se sustituye por el mensaje normal y queda «💭 Ha razonado N s». Se actualiza como mucho cada 50 ms y solo baja el scroll si estabas abajo del todo. Detener a mitad no ejecuta la herramienta que se estaba pidiendo.
 
 ### Pestaña Asistente de Blender
@@ -456,6 +456,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 | Recuentos falsos (300 archivos, 26 .py) | Listados recortados que el modelo contaba a mano | Totales exactos y por extensión en las herramientas |
 | Faltaron archivos `.html` al agrupar | Búsqueda sensible a mayúsculas y separadores | Búsqueda que no distingue mayúsculas y normaliza separadores |
 | `exceeds the available context size` | Los listados se acumulaban en el historial | Listados compactos, recorte del historial y reintento calibrado |
+| Confundía archivos `.patch` con carpetas y proponía crear una carpeta que ya existía | Listado con carpetas y archivos mezclados, resultados antiguos cortados a ciegas a 400 caracteres y nombres dictados deformados | Carpetas y archivos por separado, resumen estructurado del historial, dictado normalizado y aviso de carpetas parecidas |
 | La app se caía al buscar el micrófono (entorno sin audio) | Fallo de Qt Multimedia sin servidor de audio | Comprobación en un proceso aparte |
 | Renombrar o mandar a la papelera un enlace afectaba al archivo real | `resolve()` seguía el enlace con `realpath` | Para escribir solo se canonicaliza la carpeta padre |
 | Una regex con un grupo inexistente cortaba toda la tarea | `re.sub` sin proteger; el error salía del bucle del agente | `call()` captura cualquier error; reparación del historial |
@@ -472,7 +473,8 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 419 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 440 + 20 con `bpy`):**
+- Carpetas y dictado: listado con carpetas y archivos por separado, solo carpetas, solo archivos, búsqueda de carpetas, símbolos dichos, nombres parecidos, `propose_mkdir` con una carpeta casi igual (y `force`), mover a una carpeta que no existe, «barra baja», «guion bajo» y «punto patch» en el dictado, resumen de resultados antiguos con los totales y sin resumir dos veces. Reproduce una conversación real que salió mal.
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -533,7 +535,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.23** (manos libres también en Órdenes).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.24** (el asistente de archivos distingue carpetas y archivos y entiende los nombres dictados).
 
 ## Desarrollo y versiones
 

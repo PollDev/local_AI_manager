@@ -16,6 +16,7 @@ import string
 import shutil
 import subprocess
 import threading
+import unicodedata
 import time
 from datetime import datetime
 from pathlib import Path
@@ -84,6 +85,39 @@ def encode_text(text: str, encoding: str) -> bytes:
         return text.encode(encoding)
     except UnicodeEncodeError:
         return text.encode("utf-8")
+
+
+# Por voz los nombres llegan deformados: «patch barra baja local», «manayer».
+SPOKEN_SYMBOLS = re.compile(r"\b(barra baja|guion bajo|guión bajo|subrayado|guion|guión|punto|"
+                            r"barra)\b", re.I)
+
+
+def norm_name(s: str) -> str:
+    """Nombre reducido para comparar: sin tildes, mayúsculas, separadores ni símbolos dichos."""
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
+    s = SPOKEN_SYMBOLS.sub(" ", s)
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def name_score(a: str, b: str) -> float:
+    na, nb = norm_name(a), norm_name(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if len(na) >= 4 and len(nb) >= 4 and (na.startswith(nb) or nb.startswith(na)):
+        return 0.9
+    return difflib.SequenceMatcher(None, na, nb).ratio()
+
+
+def similar_dirs(parent: Path, name: str, n: int = 5, cutoff: float = 0.6) -> list[Path]:
+    """Carpetas de parent con nombre parecido a name (para nombres dictados o mal escritos)."""
+    try:
+        cands = [c for c in parent.iterdir() if c.is_dir() and not c.name.startswith(".")]
+    except OSError:
+        return []
+    scored = sorted(((name_score(c.name, name), c) for c in cands), key=lambda x: -x[0])
+    return [c for sc, c in scored if sc >= cutoff][:n]
 
 
 def _int(v, name: str) -> int:
@@ -205,10 +239,13 @@ class FileTools:
     def _hidden(rel: Path) -> bool:
         return any(part.startswith(".") for part in rel.parts) or rel.name.endswith(".part")
 
-    def list_dir(self, path: str, pattern: str = "*", recursive: bool = False):
+    def list_dir(self, path: str, pattern: str = "*", recursive: bool = False,
+                 kind: str = "all"):
         d = self.resolve(path)
         if not d.is_dir():
             raise ToolError(f"No es una carpeta: {short(d)}")
+        if kind not in ("all", "folders", "files"):
+            raise ToolError("kind debe ser 'all', 'folders' o 'files'.")
         pat = (pattern or "*").lower()
         found = []
         for p in (d.rglob("*") if recursive else d.iterdir()):
@@ -219,9 +256,9 @@ class FileTools:
             if len(found) >= MAX_SCAN:
                 break
         found.sort(key=lambda x: str(x[1]).lower())
-        n_files = n_dirs = 0
         by_ext = Counter()
-        entries = []
+        folders, files = [], []
+        n_files = n_dirs = 0
         for p, rel in found:
             try:
                 is_dir = p.is_dir()
@@ -230,19 +267,27 @@ class FileTools:
                 continue
             if is_dir:
                 n_dirs += 1
+                if kind != "files" and len(folders) < MAX_LIST:
+                    folders.append(f"{rel}/")
             else:
                 n_files += 1
                 by_ext[p.suffix.lower() or "(sin extensión)"] += 1
-            if len(entries) < MAX_LIST:
-                date_s = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
-                entries.append(f"{rel}/" if is_dir else
-                               f"{rel}  ({human_size(st.st_size)}, {date_s})")
-        res = {"folder": str(d), "total_files": n_files, "total_folders": n_dirs,
-               "files_by_extension": dict(by_ext.most_common(20)),
-               "showing": len(entries), "entries": entries}
-        if len(entries) < n_files + n_dirs:
-            res["note"] = (f"Solo se muestran {len(entries)} de {n_files + n_dirs}. Los totales son "
-                           "exactos. Filtra con pattern (p. ej. '*.py') para ver otros.")
+                if kind != "folders" and len(files) < MAX_LIST:
+                    date_s = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+                    files.append(f"{rel}  ({human_size(st.st_size)}, {date_s})")
+        # las carpetas van primero: son pocas y lo que más se pregunta
+        res = {"folder": str(d), "total_folders": n_dirs}
+        if kind != "files":
+            res["folders"] = folders
+        res["total_files"] = n_files
+        res["files_by_extension"] = dict(by_ext.most_common(20))
+        if kind != "folders":
+            res["files"] = files
+        shown_f = len(folders) if kind != "files" else n_dirs
+        shown_a = len(files) if kind != "folders" else n_files
+        if shown_f < n_dirs or shown_a < n_files:
+            res["note"] = ("Lista recortada; los totales son exactos. Filtra con pattern "
+                           "(p. ej. '*.py') o kind ('folders', 'files') para ver otros.")
         return res
 
     def file_info(self, path: str):
@@ -253,10 +298,13 @@ class FileTools:
                 "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "extension": p.suffix.lower()}
 
-    def search(self, path: str, pattern: str, max_results: int = 100):
+    def search(self, path: str, pattern: str, max_results: int = 100, kind: str = "all"):
         """Búsqueda recursiva sin distinguir mayúsculas. Sin comodines, busca 'contiene'."""
         d = self.resolve(path)
-        pat = (pattern or "*").lower()
+        if kind not in ("all", "folders", "files"):
+            raise ToolError("kind debe ser 'all', 'folders' o 'files'.")
+        raw = pattern or "*"
+        pat = " ".join(SPOKEN_SYMBOLS.sub(" ", raw).split()).lower() or raw.lower()
         if not any(c in pat for c in "*?["):
             pat = f"*{pat}*"
         sep = re.compile(r"[\s_\-.]+")
@@ -268,17 +316,46 @@ class FileTools:
             for name in dirs + files:
                 low = name.lower()
                 if fnmatch.fnmatch(low, pat) or (pat_alt and fnmatch.fnmatch(sep.sub(" ", low), pat_alt)):
+                    full = Path(root, name)
+                    is_dir = full.is_dir()
+                    if (kind == "folders" and not is_dir) or (kind == "files" and is_dir):
+                        continue
                     total += 1
                     if len(matches) < int(max_results):
-                        full = Path(root, name)
-                        matches.append(str(full) + ("/" if full.is_dir() else ""))
+                        matches.append(str(full) + ("/" if is_dir else ""))
             if total >= MAX_SCAN:
                 break
         res = {"folder": str(d), "pattern": pat, "total_matches": total,
                "showing": len(matches), "matches": matches}
         if total > len(matches):
             res["note"] = f"Hay {total} coincidencias; solo se muestran {len(matches)}."
+        if total == 0:
+            near = self._similar_names(d, raw, kind)
+            if near:
+                res["similar"] = near
+                res["note"] = ("No hay coincidencias exactas, pero sí nombres parecidos (si el "
+                               "nombre se ha dictado o escrito mal, puede ser uno de estos).")
         return res
+
+    def _similar_names(self, d: Path, name: str, kind: str, n: int = 5) -> list[str]:
+        target = norm_name(name.replace("*", " ").replace("?", " "))
+        if len(target) < 3:
+            return []
+        scored, seen = [], 0
+        for root, dirs, files in os.walk(d):
+            dirs[:] = [x for x in dirs if not x.startswith(".")]
+            names = ([(x, True) for x in dirs] if kind != "files" else []) + \
+                    ([(x, False) for x in files] if kind != "folders" else [])
+            for nm, is_dir in names:
+                if nm.startswith("."):
+                    continue
+                sc = name_score(Path(nm).stem if not is_dir else nm, name)
+                if sc >= 0.6:
+                    scored.append((sc, str(Path(root, nm)) + ("/" if is_dir else "")))
+                seen += 1
+            if seen >= MAX_SCAN:
+                break
+        return [x for _sc, x in sorted(scored, key=lambda t: -t[0])[:n]]
 
     # -------------------------------------------------------- propuestas
     def _planned_dirs(self):
@@ -329,17 +406,27 @@ class FileTools:
         src = self.resolve(path, follow=False)
         folder = self.resolve(dest_folder, must_exist=False)
         if not (folder.is_dir() or folder in self._planned_dirs()):
-            raise ToolError(f"La carpeta destino no existe: {short(folder)}. "
-                            "Propón crearla antes con propose_mkdir.")
+            near = similar_dirs(folder.parent, folder.name) if folder.parent.is_dir() else []
+            hint = (" Carpetas parecidas que sí existen: " + ", ".join(str(x) for x in near) +
+                    ". Si el usuario se refería a una de ellas, usa esa; si no, pregúntale."
+                    if near else " Propón crearla antes con propose_mkdir.")
+            raise ToolError(f"La carpeta destino no existe: {short(folder)}.{hint}")
         dst = folder / src.name
         self._validate_move(src, dst)
         e = self._add("move", src, dst)
         return {"planned": True, "id": e["id"], "from": str(src), "to": str(dst)}
 
-    def propose_mkdir(self, path: str):
+    def propose_mkdir(self, path: str, force: bool = False):
         p = self.resolve(path, must_exist=False)
         if p.exists():
             return {"planned": False, "note": f"Ya existe: {p}"}
+        if not force and p.parent.is_dir():
+            near = [x for x in similar_dirs(p.parent, p.name, cutoff=0.75)]
+            if near:
+                return {"planned": False, "similar_existing": [str(x) for x in near],
+                        "note": ("No la he propuesto: ya existe una carpeta con un nombre muy "
+                                 "parecido. Pregunta al usuario si se refiere a ella; si de "
+                                 "verdad quiere otra nueva, vuelve a llamar con force=true.")}
         if p in self._planned_dirs():
             return {"planned": False, "note": "Ya estaba en el plan."}
         if not (p.parent.is_dir() or p.parent in self._planned_dirs()):
@@ -1483,22 +1570,30 @@ def _fn(name, desc, props, required):
 
 S = {"type": "string"}
 TOOLS_SCHEMA = [
-    _fn("list_dir", "List files and folders in a folder. Returns exact totals "
-        "(total_files, files_by_extension) even when the list is truncated. Pattern is case-insensitive.",
+    _fn("list_dir", "List a folder. Returns 'folders' (subfolders, end with /) and 'files' "
+        "SEPARATELY, with exact totals (total_folders, total_files, files_by_extension) even "
+        "when the lists are truncated. kind='folders' lists only subfolders. Pattern is "
+        "case-insensitive.",
         {"path": S, "pattern": {"type": "string", "description": "glob, default *"},
-         "recursive": {"type": "boolean"}}, ["path"]),
+         "recursive": {"type": "boolean"},
+         "kind": {"type": "string", "enum": ["all", "folders", "files"]}}, ["path"]),
     _fn("file_info", "Size, type and modification date of one file or folder.",
         {"path": S}, ["path"]),
-    _fn("search", "Recursively find files/folders by name (case-insensitive). A pattern without "
-        "wildcards means 'name contains'. Returns total_matches (exact).",
-        {"path": S, "pattern": S}, ["path", "pattern"]),
+    _fn("search", "Recursively find files/folders by name (case-insensitive; spaces, _, - and . "
+        "are equivalent). A pattern without wildcards means 'name contains'. Returns "
+        "total_matches (exact) and, when nothing matches, 'similar' names (useful when a name "
+        "was dictated or misspelled). kind='folders' finds only folders.",
+        {"path": S, "pattern": S, "kind": {"type": "string", "enum": ["all", "folders", "files"]}},
+        ["path", "pattern"]),
     _fn("propose_rename", "Propose renaming one file/folder (same folder). Not executed until the user approves.",
         {"path": S, "new_name": {"type": "string", "description": "name only, no slashes"}},
         ["path", "new_name"]),
     _fn("propose_move", "Propose moving one file/folder into another folder.",
         {"path": S, "dest_folder": S}, ["path", "dest_folder"]),
-    _fn("propose_mkdir", "Propose creating a folder. Needed before moving files into a new folder.",
-        {"path": S}, ["path"]),
+    _fn("propose_mkdir", "Propose creating a folder. Needed before moving files into a new folder. "
+        "If a folder with a very similar name already exists it is NOT proposed: ask the user "
+        "(force=true only if they really want a new one).",
+        {"path": S, "force": {"type": "boolean"}}, ["path"]),
     _fn("propose_trash", "Propose sending a file/folder to the trash (recoverable).",
         {"path": S}, ["path"]),
     _fn("propose_rename_pattern",

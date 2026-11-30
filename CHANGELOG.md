@@ -2,6 +2,13 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.24
+- **Carpetas y archivos por separado**: `list_dir` devuelve `folders` y `files` en listas distintas, primero las carpetas, y `kind="folders"` lista solo las carpetas (antes se mezclaban por orden alfabético y «lista solo los directorios» daba 0). `search` también admite `kind`.
+- **Nombres dictados**: en el dictado, «barra baja» y «guion bajo» se escriben `_`, y «punto patch», «punto pdf»… se escriben `.patch`, `.pdf`. `search` ignora esas palabras y, si no encuentra nada, sugiere nombres parecidos.
+- **Carpetas parecidas**: `propose_mkdir` no propone una carpeta si ya existe otra con un nombre casi igual (devuelve `similar_existing` y el modelo pregunta; `force=true` para crearla igualmente). Mover a una carpeta que no existe dice qué carpetas parecidas sí existen.
+- **Resultados antiguos resumidos, no cortados**: antes se cortaban a ciegas a 400 caracteres y se perdían los nombres de las carpetas, así que el modelo se los inventaba. Ahora se resumen respetando la estructura (totales y primeros elementos de cada lista enteros, con cuántos faltan) hasta 1.200 caracteres, y una sola vez.
+- Prompt: algo es una carpeta solo si la herramienta lo dice; un nombre dictado que no existe se busca y se pregunta «¿te refieres a…?» antes de crear nada; nunca pide al usuario que liste él; si un resultado antiguo está resumido, vuelve a llamar a la herramienta.
+
 ### 1.23
 - **Manos libres en Órdenes**: botón 🎧 junto al 🎤. Dices «pausa la música», «sube el volumen»… sin pulsar nada y se ejecutan al terminar de hablar. Usa el manos libres del asistente de archivos con destino Órdenes, así que sigue habiendo un solo micrófono abierto: activarlo en un asistente lo apaga aquí y al revés.
   - No escucha mientras el modelo está decidiendo una orden, ni mientras lee la respuesta.
