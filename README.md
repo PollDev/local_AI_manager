@@ -105,6 +105,7 @@ Tener un asistente de IA propio, privado y local que:
   - `list_dir`: listado con totales exactos y recuento por extensión, aunque la lista se muestre recortada.
   - `search`: búsqueda recursiva que no distingue mayúsculas y trata espacios, `_`, `-` y `.` como equivalentes.
   - `file_info` y `read_file` (archivos de texto; los largos, por partes).
+  - `read_file` con un **documento**: el texto de Word, Excel y PowerPoint (`.docx`, `.xlsx`, `.pptx`), LibreOffice (`.odt`, `.ods`, `.odp`) y EPUB, por líneas como un texto. Las tablas de Word salen como `| celda | celda |`; las hojas, una sección por hoja con las celdas separadas por tabuladores; las presentaciones, una sección por diapositiva con sus notas; los EPUB, los capítulos en orden. Sin dependencias y con límites contra archivos hechos a propósito. Un `.doc`/`.xls`/`.ppt` antiguo dice que hay que guardarlo en el formato nuevo.
   - `read_file` con un **PDF**: el texto por páginas (`start_page`/`end_page`), con título, autor y fecha. Dice si el PDF no tiene texto (escaneado), si tiene contraseña o si está dañado. Lo lee **pypdf en un proceso aparte**, con límite de memoria (1,5 GB) y de tiempo (60 s).
   - `file_metadata`: **metadatos** de un archivo o de una carpeta. Música: etiquetas ID3 de MP3, Vorbis de FLAC/OGG/Opus e iTunes de M4A (título, artista, álbum, artista del álbum, pista, disco, año, género). Documentos: título, autor, tema, fecha y páginas de PDF, Office (docx/xlsx/pptx), LibreOffice (odt/ods/odp) y EPUB. En una carpeta, totales por artista, álbum, autor y año.
   - `file_dates`: **fecha real de fotos y vídeos**, leída del propio archivo: EXIF de JPEG, TIFF, RAW (DNG, CR2, NEF, ARW…), PNG, WebP y HEIC/AVIF, y la cabecera de MP4/MOV/3GP. Totales por año y por origen, rango de fechas y los archivos que no la llevan.
@@ -228,6 +229,7 @@ nm_metadata.py        Fecha real de fotos (EXIF) y vídeos (mvhd), sin dependenc
 nm_duplicates.py      Duplicados por contenido y qué copia se queda. Sin Qt.
 nm_pdf.py             PDF con pypdf en un proceso aparte (texto por páginas, metadatos). Sin Qt.
 nm_tags.py            Etiquetas de música y metadatos de documentos, sin dependencias. Sin Qt.
+nm_doctext.py         Texto de docx, xlsx, pptx, odt, ods, odp y epub, sin dependencias. Sin Qt.
 nm_vision.py          Visión: peticiones por imagen a llama-server, etiquetas forzadas, caché
 nm_blender.py         Blender: clave del puente, cliente, buscar/abrir Blender, instalar extensión
 nm_uninstall.py       Ayudas del desinstalador: puente de Blender y atajos de Cinnamon. Sin Qt.
@@ -333,7 +335,7 @@ Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, 
 
 ## Uso
 
-- **Pedir tareas**, por ejemplo: *"ordena las fotos de Imágenes en carpetas por año y mes"* (con la fecha de la foto, no la de descarga), *"renombra las fotos del móvil por fecha"*, *"busca duplicados en Descargas y manda las copias a la papelera"*, *"resúmeme el PDF de la factura"*, *"ordena la música en carpetas por artista y álbum"*, *"renombra las canciones como «pista - título»"*, *"¿cuántos .py hay en Descargas?"*, *"añade un docstring a la función X de rig.py"* , *"clasifica los png de Imágenes entre cálidos y fríos y sepáralos en carpetas"* o, con visión, *"ordena las fotos de Imágenes en carpetas por tipo de animal"*. Con Blender: *"¿qué huesos del rig no deforman y no tienen custom shape?"*, *"pon rotación XYZ a todos los huesos de los dedos"* o *"ejecuta mi operador de reset de pose"*.
+- **Pedir tareas**, por ejemplo: *"ordena las fotos de Imágenes en carpetas por año y mes"* (con la fecha de la foto, no la de descarga), *"renombra las fotos del móvil por fecha"*, *"busca duplicados en Descargas y manda las copias a la papelera"*, *"resúmeme el PDF de la factura"*, *"¿qué dice el acta.docx sobre el presupuesto?"*, *"suma la columna de gastos de cuentas.xlsx"*, *"ordena la música en carpetas por artista y álbum"*, *"renombra las canciones como «pista - título»"*, *"¿cuántos .py hay en Descargas?"*, *"añade un docstring a la función X de rig.py"* , *"clasifica los png de Imágenes entre cálidos y fríos y sepáralos en carpetas"* o, con visión, *"ordena las fotos de Imágenes en carpetas por tipo de animal"*. Con Blender: *"¿qué huesos del rig no deforman y no tienen custom shape?"*, *"pon rotación XYZ a todos los huesos de los dedos"* o *"ejecuta mi operador de reset de pose"*.
 - **Revisar el plan**: desmarcar lo que no se quiera, ver los *diffs* con doble clic y pulsar **Aplicar**.
 - **Deshacer** la última tanda si algo no ha quedado bien.
 - **Voz**: mantener pulsado 🎤 mientras se habla, o mantener pulsado el atajo de voz.
@@ -464,9 +466,9 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Asistente: listados, búsquedas, propuestas, aplicar y deshacer con el modelo real.
 - Lectura y edición de archivos.
 - `contexto.md`.
-- Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte.
+- Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 389 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 398 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -503,6 +505,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Atajo de la app: combinaciones (modificadores, teclas de función, «+», no válidas), sin X11 y en Wayland; con un servidor X real (Xvfb con XTest): pulsar, mantener con repeticiones, soltar (también el modificador primero), Bloq Num, otra combinación que no cuenta, combinación ocupada y liberada, parar con la tecla pulsada, tecla inexistente; en la ventana: guardar, error y quitarla, a qué pestaña va y señales desde el hilo del atajo.
 - Pestaña Voz: modelos y voces en sus listas, guardar la configuración, la voz nueva llega a los asistentes, sin modelos o sin programas (y lo que dicen los asistentes), ajuste antiguo de lectura migrado, prueba de micrófono (también demasiado corta) y de voz, salir de la pestaña corta la prueba, «⚙ Voz» de los asistentes y el atajo (guardar, ocupado, quitar, aviso al abrir).
 - Atajo de voz del escritorio: teclas pulsadas y soltadas en un servidor X real (Xvfb con XTest), sin pantalla; mantener pulsado y soltar (también soltando solo una tecla), repeticiones ignoradas, vuelta a pulsar dos veces sin teclas, el botón 🎤 corta el modo mantener, con el temporizador de verdad; cliente rápido (mensajes, app abierta y cerrada, contra un `QLocalServer` real con el socket solo para el usuario) y ruta del socket.
+- Documentos: Word (párrafos, tabuladores, saltos, tablas, controles de contenido), Excel (cadenas compartidas y en línea, números, booleanos, huecos, fórmulas sin valor, varias hojas, rutas absolutas), PowerPoint (orden 1, 2, 10 y notas), Writer (espacios, tabuladores, saltos, listas, tablas, sin notas al pie), Calc (celdas y filas repetidas sin expandir las vacías), Impress, EPUB (orden del libro, títulos, entidades, sin estilos ni scripts); dañados, incompletos, XML roto, partes enormes y texto recortado; `read_file` por líneas, caché que se renueva si cambia, formatos antiguos. Comprobado también con archivos de python-docx, openpyxl, python-pptx, odfpy y ebooklib.
 - Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
 
 ```bash
@@ -518,14 +521,13 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 - **ModelScope real**: el formato de su API se ha implementado según su documentación y clientes existentes y se ha probado contra un servidor simulado, pero no contra modelscope.cn. Comprobar que lista y descarga (y que los repos del catálogo existen allí: si no, la fila dice «No está en esta fuente»).
 - Qwen3.5 / Qwen3.6 con el motor actualizado: tool calling y edición de archivos en el asistente.
 - Control del contexto con el modelo real y 32K.
-- Voz: el atajo de la app (pestaña Voz) en un escritorio X11 real, y las pruebas de micrófono y de voz de la pestaña.
 - **PDF reales**: facturas, manuales y escaneados (no hay OCR: un escaneado sale sin texto), y lo que tarda uno de cientos de páginas.
 - **Fechas con fotos reales**: HEIC de móvil (el EXIF se busca en los primeros 2 MB), RAW de cámaras, vídeos de móvil (algunas cámaras guardan la hora local en vez de UTC y saldrían desplazados) y la velocidad de `find_duplicates` en una carpeta grande.
 - Instalar un motor real con la extracción nueva (`tarfile`) y comprobar que la verificación SHA-256 de un GGUF de varios GB no se hace pesada.
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.20** (pestaña Voz).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.21** (leer documentos de Office, LibreOffice y EPUB).
 
 ## Desarrollo y versiones
 
@@ -571,7 +573,8 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [x] Más herramientas: renombrado y orden por fecha EXIF o del vídeo, duplicados por hash.
 - [x] Más metadatos: etiquetas de la música, título y autor de PDF y documentos.
 - [x] Leer el texto de los PDF.
-- [ ] Leer el texto de documentos de Office, LibreOffice y EPUB, y OCR de PDF escaneados con el modelo de visión.
+- [x] Leer el texto de documentos de Office, LibreOffice y EPUB.
+- [ ] OCR de PDF escaneados con el modelo de visión.
 - [x] Clasificar imágenes por color (cálidas / frías).
 - [x] Visión con modelo local (`mmproj`): describir y clasificar imágenes por contenido.
 - [ ] Modo «paranoico» con servidor X anidado (Xephyr/xpra) para cerrar el agujero de X11.

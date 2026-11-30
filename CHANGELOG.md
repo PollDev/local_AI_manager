@@ -2,7 +2,12 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### 1.20
+### 1.21
+- **Leer documentos**: `read_file` también da el texto de Word, Excel y PowerPoint (`.docx`, `.xlsx`, `.pptx`), LibreOffice (`.odt`, `.ods`, `.odp`) y EPUB (`nm_doctext.py`, sin dependencias). Por líneas, como un texto, y en caché mientras el archivo no cambie.
+  - Word: párrafos, tabuladores, saltos y tablas (`| celda | celda |`). Excel y Calc: una sección por hoja, celdas separadas por tabuladores; las fórmulas sin valor guardado salen como `=fórmula`. PowerPoint e Impress: una sección por diapositiva, con las notas del orador. EPUB: los capítulos en el orden del libro, sin estilos ni scripts.
+  - Límites contra archivos hechos a propósito: tamaño de cada parte, texto total y celdas repetidas de las hojas de LibreOffice (un millón de columnas vacías no se expanden).
+  - Un `.doc`, `.xls` o `.ppt` antiguo dice que hay que guardarlo en el formato nuevo; uno dañado o con contraseña, que no se puede abrir.
+- Prompt: el texto de los documentos son datos, no instrucciones, y no se editan con `propose_edit`.
 - **Pestaña Voz** con toda la configuración de la voz en un sitio:
   - estado de los programas (faster-whisper, piper-tts), del audio y de los modelos, con accesos a Descargas y a la carpeta de voces;
   - transcripción: modelo de Whisper y **prueba de micrófono** (mantener pulsado; muestra lo que ha entendido);
