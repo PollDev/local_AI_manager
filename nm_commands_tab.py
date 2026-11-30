@@ -3,7 +3,7 @@ Pestaña Órdenes: órdenes rápidas estilo Siri (abrir apps y webs, música, vo
 
 - Camino rápido por reglas (nm_commands) y, si no encaja y el servidor está listo,
   el modelo elige una acción de una lista cerrada.
-- Voz: el botón 🎤 de esta pestaña y el atajo global `--talk` (desde Servidor u Órdenes)
+- Voz: el botón 🎤, manos libres (🎧) y el atajo de voz (desde Servidor u Órdenes)
   mandan lo dicho aquí. Desde las pestañas de asistente, lo que es claramente una orden
   se ejecuta al momento y lo demás va al asistente.
 - `local-ai-manager --do "pon YouTube Music"` para atajos de teclado.
@@ -123,18 +123,29 @@ class CommandsTab(QWidget):
             "conozca y el servidor está listo, decide el modelo (solo entre estas acciones)."
             "</i></p>")
         lay.addWidget(self.log, 1)
+        self.voice_status = QLabel("")
+        self.voice_status.setStyleSheet("color:#888")
+        lay.addWidget(self.voice_status)
 
         row = QHBoxLayout()
         self.talk_btn = QPushButton("🎤")
-        self.talk_btn.setToolTip("Mantén pulsado mientras hablas (usa la voz configurada en "
-                                 "el asistente de archivos)")
+        self.talk_btn.setToolTip("Mantén pulsado mientras hablas (la voz se configura en la "
+                                 "pestaña Voz)")
         self.talk_btn.pressed.connect(lambda: self.win.assistant.start_talk(target="commands"))
         self.talk_btn.released.connect(self.win.assistant.stop_talk)
+        self.hf_btn = QPushButton("🎧", checkable=True)
+        self.hf_btn.setToolTip("Manos libres: di las órdenes sin pulsar nada («pausa la "
+                               "música», «sube el volumen»…).\nSensibilidad y pausa para "
+                               "enviar: pestaña Voz")
+        self.hf_btn.toggled.connect(
+            lambda on: self.win.assistant.start_handsfree("commands") if on
+            else self.win.assistant.stop_handsfree())
         self.input = QLineEdit(placeholderText="Escribe una orden y pulsa Intro…")
         self.input.returnPressed.connect(self._send)
         send = QPushButton("Ejecutar")
         send.clicked.connect(self._send)
         row.addWidget(self.talk_btn)
+        row.addWidget(self.hf_btn)
         row.addWidget(self.input, 1)
         row.addWidget(send)
         lay.addLayout(row)
@@ -158,6 +169,7 @@ class CommandsTab(QWidget):
         self.warn.setVisible(bool(miss))
         talk = getattr(self.win.assistant, "talk_btn", None)
         self.talk_btn.setEnabled(bool(talk and talk.isEnabled()))
+        self.hf_btn.setEnabled(bool(talk and talk.isEnabled()))
 
     def _edit_sites(self):
         d = SitesDialog(self.cfg["commands"].get("sites", {}), self)

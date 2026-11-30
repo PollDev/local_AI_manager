@@ -320,3 +320,57 @@ def test_error_de_audio_lo_apaga(win):
     tab.start_handsfree()
     tab._voice_error("No se pudo abrir el micrófono.")
     assert tab._hf_seg is None and not tab.hf_btn.isChecked()
+
+
+# ------------------------------------------------------------------ Órdenes
+def test_manos_libres_en_ordenes(win):
+    cmds, tab = win.commands, win.assistant
+    ran = []
+    cmds.run = lambda text, voice=False, speaker=None: ran.append((text, voice))
+    tab.refresh_voice_state()
+    assert cmds.hf_btn.isEnabled()
+    cmds.hf_btn.setChecked(True)
+    assert tab._hf_seg is not None and tab._hf_target == "commands"
+    assert not tab.hf_btn.isChecked()                  # no es el del asistente
+    assert "Te escucho" in cmds.voice_status.text()   # el estado se ve en Órdenes
+    FakeStt.text = "pausa la música"
+    tab.recorder.chunk.emit(audio(("s", 300), ("v", 800), ("s", 1000)))
+    FakeStt.text = "busca mis fotos"
+    assert ran == [("pausa la música", True)] and win.sent == []
+    assert "Te escucho" in cmds.voice_status.text()
+    cmds.hf_btn.setChecked(False)
+    assert tab._hf_seg is None and tab._hf_target is None and cmds.voice_status.text() == ""
+
+
+def test_ordenes_y_asistentes_se_relevan(win):
+    cmds, tab = win.commands, win.assistant
+    cmds.hf_btn.setChecked(True)
+    tab.hf_btn.setChecked(True)                        # el asistente se queda el micrófono
+    assert tab._hf_target is None and tab.hf_btn.isChecked() and not cmds.hf_btn.isChecked()
+    cmds.hf_btn.setChecked(True)
+    assert tab._hf_target == "commands" and not tab.hf_btn.isChecked()
+    win.blender_assistant.start_handsfree()            # otro asistente: Órdenes se apaga
+    assert tab._hf_seg is None and not cmds.hf_btn.isChecked()
+
+
+def test_no_escucha_mientras_el_modelo_decide_la_orden(win):
+    cmds, tab = win.commands, win.assistant
+    ran = []
+    cmds.run = lambda text, voice=False, speaker=None: ran.append(text)
+
+    class Busy:
+        def isRunning(self):
+            return True
+    cmds.worker = Busy()
+    cmds.hf_btn.setChecked(True)
+    tab.recorder.chunk.emit(audio(("s", 300), ("v", 800), ("s", 1000)))
+    assert ran == []
+    cmds.worker = None
+    tab.recorder.chunk.emit(audio(("s", 300), ("v", 800), ("s", 1000)))
+    assert len(ran) == 1
+
+
+def test_ordenes_sin_voz_configurada(win):
+    win.cfg["voice"]["stt"] = ""
+    win.assistant.refresh_voice_state()
+    assert not win.commands.hf_btn.isEnabled() and not win.commands.talk_btn.isEnabled()

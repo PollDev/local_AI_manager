@@ -94,7 +94,7 @@ Tener un asistente de IA propio, privado y local que:
 - **Camino rápido sin modelo**: reglas en español que quitan cortesías y relleno («oye», «por favor», «¿puedes…?»). Responde al instante, también con el servidor parado.
 - **Modelo de respaldo**: si la frase no encaja y el servidor está listo, el modelo elige **una** acción de una lista cerrada (abrir app, abrir sitio, buscar, música, volumen, cerrar o «ninguna») con un esquema JSON. El código lo vuelve a comprobar: solo apps instaladas y sitios de la lista, nunca comandos ni URL inventadas. Lo que no es una orden se lo dice en una frase («eso pídeselo al asistente de archivos»).
 - **En las pestañas de asistente** (casilla **⚡ Órdenes rápidas**): lo que es claramente una orden se ejecuta al momento y sale en el chat con ⚡; lo demás va al asistente como siempre. No se cogen frases con archivos o rutas («abre rig.py», «abre ~/Descargas») ni búsquedas sin sitio («busca fotos de perros»), que siguen siendo del asistente.
-- **Voz**: 🎤 en la pestaña (usa la voz configurada en el asistente de archivos) y el atajo de voz. La respuesta se lee con Piper según «Cuándo leer».
+- **Voz**: 🎤 en la pestaña, **manos libres** (🎧: di las órdenes sin pulsar nada; se ejecutan al terminar de hablar) y el atajo de voz. Su estado («Te escucho», «Transcribiendo…») se ve en la propia pestaña. La voz se configura en la pestaña Voz. La respuesta se lee con Piper según «Cuándo leer».
 - **Atajos de teclado**: `local-ai-manager --do "pon YouTube Music"`. Con la app abierta se envía a la pestaña Órdenes; con la app cerrada se ejecuta directamente (reglas, y el modelo si el servidor está en marcha) y el resultado sale por la terminal.
 - Opcionales: `wmctrl` (traer al frente y cerrar ventanas) y `playerctl` (música). El instalador ofrece instalarlos y la pestaña avisa si faltan.
 
@@ -201,7 +201,7 @@ Tener un asistente de IA propio, privado y local que:
 
 ### Voz (pulsar para hablar)
 - Grabación desde el micrófono (Qt Multimedia) con medidor de nivel.
-- **Manos libres** («🎧 Manos libres» en los asistentes): escucha sin pulsar nada y, cuando terminas de hablar, transcribe y envía. Detecta la voz con **Silero**, el modelo que ya trae faster-whisper, en streaming por trozos de 32 ms (sin él, por energía). Guarda 0,3 s de antes para no cortar el principio, descarta golpes y toses, y corta las frases de más de 30 s. No escucha mientras el asistente piensa, transcribe o lee en voz alta (no se oye a sí mismo). Un solo asistente a la vez.
+- **Manos libres** («🎧 Manos libres» en los asistentes): escucha sin pulsar nada y, cuando terminas de hablar, transcribe y envía. Detecta la voz con **Silero**, el modelo que ya trae faster-whisper, en streaming por trozos de 32 ms (sin él, por energía). Guarda 0,3 s de antes para no cortar el principio, descarta golpes y toses, y corta las frases de más de 30 s. No escucha mientras el asistente piensa, transcribe o lee en voz alta (no se oye a sí mismo). También en Órdenes (🎧). Uno solo a la vez: activarlo en un sitio lo apaga en los demás.
 - Transcripción con **Whisper** (`faster-whisper`, en CPU, int8), en español.
 - Respuesta leída en voz alta con **Piper** (CPU), **frase a frase** según llega del modelo.
 - **Cuándo leer** (desplegable junto al micrófono):
@@ -472,7 +472,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 415 + 20 con `bpy`):**
+**Pruebas automáticas (`pytest`, 419 + 20 con `bpy`):**
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
@@ -510,7 +510,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Pestaña Voz: modelos y voces en sus listas, guardar la configuración, la voz nueva llega a los asistentes, sin modelos o sin programas (y lo que dicen los asistentes), ajuste antiguo de lectura migrado, prueba de micrófono (también demasiado corta) y de voz, salir de la pestaña corta la prueba, «⚙ Voz» de los asistentes y el atajo (guardar, ocupado, quitar, aviso al abrir).
 - Atajo de voz del escritorio: teclas pulsadas y soltadas en un servidor X real (Xvfb con XTest), sin pantalla; mantener pulsado y soltar (también soltando solo una tecla), repeticiones ignoradas, vuelta a pulsar dos veces sin teclas, el botón 🎤 corta el modo mantener, con el temporizador de verdad; cliente rápido (mensajes, app abierta y cerrada, contra un `QLocalServer` real con el socket solo para el usuario) y ruta del socket.
 - Documentos: Word (párrafos, tabuladores, saltos, tablas, controles de contenido), Excel (cadenas compartidas y en línea, números, booleanos, huecos, fórmulas sin valor, varias hojas, rutas absolutas), PowerPoint (orden 1, 2, 10 y notas), Writer (espacios, tabuladores, saltos, listas, tablas, sin notas al pie), Calc (celdas y filas repetidas sin expandir las vacías), Impress, EPUB (orden del libro, títulos, entidades, sin estilos ni scripts); dañados, incompletos, XML roto, partes enormes y texto recortado; `read_file` por líneas, caché que se renueva si cambia, formatos antiguos. Comprobado también con archivos de python-docx, openpyxl, python-pptx, odfpy y ebooklib.
-- Manos libres: frases con audio previo y cola, pausas cortas y largas, ruidos cortos descartados, frases demasiado largas, trozos de cualquier tamaño, detector por energía (aprende el ambiente y se adapta si sube el ruido), Silero v6/v5/v4 en streaming con un modelo simulado (contexto y estado entre trozos), sin Silero, grabador en modo continuo (muestras cortadas entre trozos); en la ventana: de punta a punta, no escucha mientras habla o justo después, un solo asistente, silencio y golpes que no envían, ajustes de la pestaña Voz aplicados al momento y error de audio. Comprobado también con voz real en español con Silero: tres frases, tres envíos, sin falsos cortes en una pausa de 0,5 s y con ruido de fondo.
+- Manos libres: frases con audio previo y cola, pausas cortas y largas, ruidos cortos descartados, frases demasiado largas, trozos de cualquier tamaño, detector por energía (aprende el ambiente y se adapta si sube el ruido), Silero v6/v5/v4 en streaming con un modelo simulado (contexto y estado entre trozos), sin Silero, grabador en modo continuo (muestras cortadas entre trozos); en la ventana: de punta a punta, no escucha mientras habla o justo después, un solo asistente, silencio y golpes que no envían, ajustes de la pestaña Voz aplicados al momento y error de audio; en Órdenes: las órdenes van a Órdenes y no al asistente, el estado se ve allí, se relevan con los asistentes, no escucha mientras el modelo decide una orden y sin voz configurada no se puede activar. Comprobado también con voz real en español con Silero: tres frases, tres envíos, sin falsos cortes en una pausa de 0,5 s y con ruido de fondo.
 - Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
 
 ```bash
@@ -533,7 +533,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.22** (modo manos libres).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.23** (manos libres también en Órdenes).
 
 ## Desarrollo y versiones
 

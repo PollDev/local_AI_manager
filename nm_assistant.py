@@ -1297,6 +1297,7 @@ class AssistantTab(QWidget):
         self.recorder = Recorder(self)
         self.recorder.chunk.connect(self._hf_chunk)
         self._hf_seg = None                      # Segmenter mientras hay manos libres
+        self._hf_target = None                   # None: este asistente; "commands": Órdenes
         self._speaking = False
         self._quiet_until = 0.0
         self._hold_keys: set[int] = set()        # teclas del atajo mientras se mantienen
@@ -1316,6 +1317,10 @@ class AssistantTab(QWidget):
         can = not missing and bool(stt) and Path(stt).is_dir()
         self.talk_btn.setEnabled(can)
         self.hf_btn.setEnabled(can)
+        cmds = self._commands_tab()
+        if cmds is not None:
+            cmds.talk_btn.setEnabled(can)
+            cmds.hf_btn.setEnabled(can)
         if not can and self._hf_seg is not None:
             self.stop_handsfree()
         if missing:
@@ -1330,8 +1335,9 @@ class AssistantTab(QWidget):
             self.speaker.set_voice(self.cfg["voice"].get("tts") or "")
         self.refresh_voice_state()
         if self._hf_seg is not None:             # sensibilidad o pausa nuevas
+            target = self._hf_target
             self.stop_handsfree()
-            self.start_handsfree()
+            self.start_handsfree(target)
 
     # ------------------------------------------------------------ manos libres
     def _toggle_handsfree(self, on: bool):
@@ -1341,15 +1347,25 @@ class AssistantTab(QWidget):
             self.stop_handsfree()
 
     def _set_hf_checked(self, on: bool):
-        self.hf_btn.blockSignals(True)
-        self.hf_btn.setChecked(on)
-        self.hf_btn.blockSignals(False)
+        cmds = self._commands_tab()
+        for btn, mine in ((self.hf_btn, self._hf_target is None),
+                          (cmds.hf_btn if cmds is not None else None,
+                           self._hf_target == "commands")):
+            if btn is not None:
+                btn.blockSignals(True)
+                btn.setChecked(on and mine)
+                btn.blockSignals(False)
 
-    def start_handsfree(self) -> bool:
+    def start_handsfree(self, target: str | None = None) -> bool:
+        """target="commands": lo que se oye va a la pestaña Órdenes."""
         if self._hf_seg is not None:
-            return True
+            if self._hf_target == target:
+                return True
+            self.stop_handsfree()
+        self._hf_target = target
         if not self.hf_btn.isEnabled():
             self._set_hf_checked(False)
+            self._hf_target = None
             return False
         if self.recorder.active:
             self.stop_talk()
@@ -1369,6 +1385,7 @@ class AssistantTab(QWidget):
         if not self.recorder.start(stream=True):
             self._hf_seg = None
             self._set_hf_checked(False)
+            self._hf_target = None
             return False
         self._set_hf_checked(True)
         self._hf_listening()
@@ -1381,6 +1398,7 @@ class AssistantTab(QWidget):
         self.recorder.stop()
         self._set_hf_checked(False)
         self._set_voice_status("")
+        self._hf_target = None
 
     def _hf_listening(self):
         if self._hf_seg is not None:
@@ -1388,9 +1406,12 @@ class AssistantTab(QWidget):
 
     def _hf_busy(self) -> bool:
         """Mientras piensa, transcribe o lee en voz alta no escucha (no se oye a sí mismo)."""
+        cmds = self._commands_tab()
+        cmd_worker = getattr(cmds, "worker", None) if cmds is not None else None
         return (self._speaking or time.monotonic() < self._quiet_until
                 or bool(self.worker and self.worker.isRunning())
-                or bool(self.stt_worker and self.stt_worker.isRunning()))
+                or bool(self.stt_worker and self.stt_worker.isRunning())
+                or bool(cmd_worker and cmd_worker.isRunning()))
 
     def _hf_chunk(self, audio):
         seg = self._hf_seg
@@ -1410,7 +1431,7 @@ class AssistantTab(QWidget):
 
     def _hf_transcribe(self, audio):
         self._set_voice_status("Transcribiendo…")
-        self._talk_target = None
+        self._talk_target = self._hf_target
         self.stt_worker = SttWorker(self.cfg["voice"]["stt"], audio, self)
         self.stt_worker.done.connect(self._hf_transcribed)
         self.stt_worker.failed.connect(lambda m: (self._chat("error", m), self._hf_listening()))
@@ -1420,6 +1441,7 @@ class AssistantTab(QWidget):
         if self._hf_seg is None:
             return                                # lo han apagado mientras transcribía
         if not text.strip():
+            self._talk_target = None
             self._hf_listening()
             return
         self._on_transcribed(text)
@@ -1434,8 +1456,19 @@ class AssistantTab(QWidget):
             self.speaker.set_voice(self.cfg["voice"]["tts"])
         return self.speaker
 
+    def _commands_tab(self):
+        """La pestaña Órdenes, que usa la voz del asistente de archivos."""
+        if self is getattr(self.win, "assistant", None):
+            return getattr(self.win, "commands", None)
+        return None
+
     def _set_voice_status(self, text: str):
         self.voice_status.setText(text)
+        cmds = self._commands_tab()
+        if cmds is not None and (self._hf_target == "commands"
+                                 or getattr(self, "_talk_target", None) == "commands"
+                                 or not text):
+            cmds.voice_status.setText(text)
         title = self.win.windowTitle().split(" · ")[0]
         self.win.setWindowTitle(f"{title} · {text}" if text else title)
 

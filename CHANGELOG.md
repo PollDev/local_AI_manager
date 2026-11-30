@@ -2,7 +2,10 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### 1.22
+### 1.23
+- **Manos libres en Órdenes**: botón 🎧 junto al 🎤. Dices «pausa la música», «sube el volumen»… sin pulsar nada y se ejecutan al terminar de hablar. Usa el manos libres del asistente de archivos con destino Órdenes, así que sigue habiendo un solo micrófono abierto: activarlo en un asistente lo apaga aquí y al revés.
+  - No escucha mientras el modelo está decidiendo una orden, ni mientras lee la respuesta.
+- **Estado de voz en Órdenes**: «Te escucho», «Te oigo…», «Transcribiendo…» se ven ahora también en esta pestaña (antes solo en el asistente de archivos), también con el 🎤.
 - **Modo manos libres**: botón «🎧 Manos libres» en los asistentes. Escucha sin pulsar nada y, cuando terminas de hablar, transcribe y envía, igual que el pulsar para hablar.
   - Detección de voz con **Silero**, el modelo que trae faster-whisper (nada que instalar), en streaming por trozos de 32 ms (`nm_vad.py`). Se reconoce la versión del modelo (v6, v5, v4); sin él, un detector por energía con el ruido de fondo como referencia.
   - Guarda 0,3 s de audio de antes para no cortar el principio, descarta ruidos cortos (golpes, toses) y corta las frases de más de 30 s.
