@@ -4,6 +4,7 @@
 <video id="v" src=""></video>
 <ytmusic-player-bar>
   <span class="title">Bohemian Rhapsody</span>
+  <button class="next-button" onclick="document.querySelector('ytmusic-player-bar .title').textContent='Under Pressure'; navigator.mediaSession.metadata = new MediaMetadata({title: 'Under Pressure', artist: 'Queen'});">⏭</button>
   <ytmusic-like-button-renderer like-status="INDIFFERENT">
     <div id="button-shape-dislike"><button aria-label="No me gusta" aria-pressed="false">👎</button></div>
     <div id="button-shape-like"><button aria-label="Me gusta" aria-pressed="false">👍</button></div>
@@ -16,7 +17,9 @@ const p = document.getElementById("movie_player");
 let vol = 50, muted = false;
 p.getVolume = () => vol; p.setVolume = (n) => { vol = n; };
 p.isMuted = () => muted; p.mute = () => { muted = true; }; p.unMute = () => { muted = false; };
-p.playVideo = () => { window.played = true; };
+let st = 2;                      // 1 sonando, 2 en pausa (como la API de YouTube)
+p.getPlayerState = () => st;
+p.playVideo = () => { st = 1; }; p.pauseVideo = () => { st = 2; };
 const r = document.querySelector("ytmusic-like-button-renderer");
 document.querySelector("#button-shape-like button").onclick = () => {
   r.setAttribute("like-status", r.getAttribute("like-status") === "LIKE" ? "INDIFFERENT" : "LIKE"); };

@@ -2,6 +2,17 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.27.1
+- **Play, pausa y siguiente en su pestaña**: con la extensión y YouTube o YouTube Music abiertos, «sigue», «pausa», «siguiente», «la anterior» y «repite la canción» van a la pestaña por la extensión, no a `playerctl`. `playerctl` no distingue pestañas y le daba al último reproductor del navegador: «sigue con la música de YouTube Music» reanudaba el vídeo de YouTube.
+  - Se puede decir dónde: «sigue con la música que está puesta en YouTube Music», «ponme la música de YouTube Music», «dale al play en YouTube Music», «pausa YouTube», «siguiente canción en YouTube Music».
+  - Sin decir dónde: «pausa» para todo lo que suena; «sigue» reanuda la que suena o, si no, la activa (o YouTube Music).
+  - Al reanudar una pestaña, la otra que estuviera sonando se pone en pausa.
+  - Comprueba que de verdad suena; si no, lo dice (el navegador puede no dejar reproducir sin tocar la página).
+  - «Ponme la música de YouTube Music» sin tenerlo abierto lo abre (antes buscaba «youtube music»).
+  - Sin la extensión, o con otros reproductores, sigue siendo `playerctl`.
+- Modelo de respaldo: `media` lleva el sitio (`query`) y el prompt le dice que «sigue», «no suena» o «no oigo nada» son play, no volumen ni búsqueda.
+- Más formas de decirlo: «sigue reproduciendo», «sigue con la música», «dale al play».
+
 ### 1.27
 - **Órdenes en el navegador** con una extensión propia (`browser_ext/`) y su programa de native messaging (`nm_browser_host.py`, `nm_browser.py`). Navegadores de la familia Chromium (Brave, Chrome, Chromium, Vivaldi, Edge).
   - **Pestañas**: «¿qué pestañas tengo?», «ve a la pestaña de Gmail», «cierra esta pestaña», «cierra las pestañas de YouTube».

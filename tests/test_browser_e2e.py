@@ -97,6 +97,11 @@ def test_de_punta_a_punta(chrome):
     assert say("dale like").startswith("Ya le habías dado")
     assert say("quítale el me gusta") == "Quitado el me gusta de «Bohemian Rhapsody»."
     assert "«Bohemian Rhapsody» de Queen" in say("qué suena")
+    assert say("sigue con la música que está puesta en YouTube Music") == \
+        "Reanudando «Bohemian Rhapsody» en YouTube Music."
+    assert say("pausa la música").startswith("En pausa")
+    assert say("siguiente canción en youtube music") == "Siguiente en YouTube Music."
+    assert "«Under Pressure» de Queen" in say("qué canción es esta")
     assert say("pon la canción queen").startswith("Poniendo «queen (top)» en YouTube Music.")
     assert chrome.tabs()[0]["url"].endswith("watch?v=zz")      # ha pulsado el resultado
     assert "ya estaba abierto" in say("pon youtube music")

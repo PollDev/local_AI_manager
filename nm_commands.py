@@ -564,7 +564,9 @@ MEDIA_RULES = [
                 r"(?:musica|cancion|reproduccion|video|audio|tema))?$"), "pause"),
     (re.compile(r"^(?:pon\s+)?(?:la\s+)?(?:musica|cancion)\s+en\s+pausa$"), "pause"),
     (re.compile(r"^(?:reanuda|reanudar|continua|continuar|sigue|seguir|play|dale|"
-                r"reproduce|quita la pausa)(?:\s+(?:la|el)?\s*(?:musica|cancion|"
+                r"dale al play|dale a play|reproduce|quita la pausa|vuelve a poner|"
+                r"sigue reproduciendo|continua reproduciendo|sigue poniendo)"
+                r"(?:\s+(?:con|a))?(?:\s+(?:la|el|esta|este)?\s*(?:musica|cancion|"
                 r"reproduccion|video|audio))?$"), "play"),
     (re.compile(r"^(?:la\s+)?(?:siguiente|proxima)(?:\s+(?:cancion|tema|pista|video))?$|"
                 r"^(?:pasa|salta|cambia)(?:\s+(?:de|la|el))?\s*(?:cancion|tema|pista)?"
@@ -573,6 +575,17 @@ MEDIA_RULES = [
                 r"^(?:cancion|tema|pista)\s+anterior$|^vuelve a la (?:cancion )?anterior$"),
      "previous"),
 ]
+# «… en YouTube Music», «… que está puesta en YouTube», «… de la pestaña de YouTube»:
+# la orden de música es para esa pestaña (se quita para reconocer la orden)
+MEDIA_SITE_RE = re.compile(r"\s+(?:(?:que|lo que)\s+(?:esta|tengo|hay)\s+(?:puesta?s?|puesto|"
+                           r"abierta?|sonando)\s+)?(?:(?:en|de|del|a)\s+)?(?:la\s+)?(?:pestana\s+de\s+|"
+                           r"ventana\s+de\s+)?(youtube music|youtube)$")
+# «ponme la música de YouTube Music»: seguir con lo que hay ahí (no buscar «youtube music»)
+MEDIA_SITE_PLAY_RE = re.compile(r"^(?:pon(?:me|ga|gas)?|me pongas?|me ponga|reproduce(?:me)?|"
+                                r"dale|sigue con|continua con|vuelve a)\s+(?:a\s+)?(?:la\s+)?"
+                                r"(?:musica|cancion|reproduccion)\s+(?:de|en|del)\s+(?:la\s+)?"
+                                r"(?:pestana\s+de\s+)?(youtube music|youtube)$")
+
 VOLUME_RULES = [
     (re.compile(r"^(?:sube|subir|aumenta|mas)(?:\s+(?:el|un poco el))?\s*(?:volumen|"
                 r"sonido|alto)(?:\s+un poco)?$|^mas alto$|^sube$"), "up"),
@@ -758,6 +771,8 @@ def action_json(a: Action, result: str) -> dict:
         target = a.app.name if a.app else a.label
     elif a.kind in ("open_url", "search", "blender", "open_folder"):
         target = a.label
+    elif a.kind == "media":
+        target = a.target
     elif a.kind == "player" and a.target == "volume_set":
         target = str(a.value)
     elif a.kind == "search" and a.play:
@@ -1040,9 +1055,14 @@ class CommandEngine:
         a = self._browser_rule(t)
         if a:
             return a
+        m = MEDIA_SITE_PLAY_RE.match(t)
+        if m:
+            return Action("media", target="play", query=obj_site(m.group(1)))
+        m = MEDIA_SITE_RE.search(t)
+        bare, site = (t[:m.start()].strip(), obj_site(m.group(1))) if m else (t, "")
         for rx, what in MEDIA_RULES:
-            if rx.match(t):
-                return Action("media", target=what)
+            if rx.match(bare):
+                return Action("media", target=what, query=site)
         m = VOLUME_SET_RE.match(t)
         if m:
             return Action("volume", target=str(min(100, int(m.group(1)))))
@@ -1199,8 +1219,10 @@ class CommandEngine:
             "número 0-100 (volumen del vídeo). query = youtube_music, youtube o vacío.\n"
             "- tab: pestañas del navegador. target = focus (ir a una) | close | close_all | "
             "list; query = cuál («gmail», «la de youtube»; vacío = la actual).\n"
-            "- media: target = play | pause | toggle | next | previous | restart (la canción "
-            "desde el principio).\n"
+            "- media: seguir o parar lo que ya está puesto. target = play | pause | toggle | "
+            "next | previous | restart (la canción desde el principio). query = youtube_music "
+            "o youtube si dice dónde (la pestaña), si no vacío. «Sigue», «continúa», «dale "
+            "al play», «no suena», «no oigo nada» → media play (no volumen ni búsqueda).\n"
             "- volume: target = up | down | mute | unmute o un número 0-100.\n"
             "- close_app: target = nombre EXACTO de una app de la lista.\n"
             "- open_folder: target = nombre de una carpeta de la lista.\n"
@@ -1337,7 +1359,8 @@ class CommandEngine:
             return Action("timers", target=target, query=query[:100], source="model")
         if kind == "media" and target in ("play", "pause", "toggle", "next", "previous",
                                           "restart"):
-            return Action("media", target=target, source="model")
+            return Action("media", target=target, source="model",
+                          query=query if query in PLAYER_SITES else "")
         if kind == "volume":
             if target in ("up", "down", "mute", "unmute"):
                 return Action("volume", target=target, source="model")
@@ -1402,7 +1425,7 @@ class CommandEngine:
         if a.kind == "tab":
             return self.tab(a)
         if a.kind == "media":
-            return self.media(a.target)
+            return self.media(a.target, a.query)
         if a.kind == "volume":
             return self.volume(a.target)
         if a.kind == "close_app":
@@ -1612,6 +1635,43 @@ class CommandEngine:
                                                        f"«{title}».")}
         return Result(True, msgs[a.target][0 if done else 1])
 
+    def media_in_tab(self, what: str, site: str, tabs: list[dict]) -> Result | None:
+        """None si no hay pestaña de YouTube / YouTube Music a la que aplicarlo (entonces,
+        playerctl para otros reproductores)."""
+        cands = [t for t in tabs if site_of(t) and (not site or site_of(t) == site)]
+        if not cands:
+            return None
+        audible = [t for t in cands if t.get("audible")]
+        if what == "pause" and not site and audible:
+            targets = audible                      # «pausa»: todo lo que suena
+        elif what in ("play", "toggle") or site:
+            targets = [player_tab(cands, site)]
+        else:                                      # siguiente, anterior, desde el principio
+            targets = [audible[0] if audible else player_tab(cands, site)]
+        try:
+            res = [self.browser.call("player", {"tabId": t["id"], "action": what})
+                   for t in targets]
+            r = res[0]
+            if r.get("playing") is True or what == "play":
+                # que no suenen dos a la vez: lo demás que suene, en pausa
+                for t in tabs:
+                    if t.get("audible") and site_of(t) and t["id"] not in {x["id"] for x in targets}:
+                        self.browser.call("player", {"tabId": t["id"], "action": "pause"})
+        except BrowserError as e:
+            return Result(False, f"No he podido en {SITE_NAMES[site_of(targets[0])]}: {e}.")
+        name = SITE_NAMES[site_of(targets[0])]
+        title = f"«{r['title']}»" if r.get("title") else name
+        msg = {"play": f"Reanudando {title} en {name}.", "pause": f"En pausa ({name}).",
+               "next": f"Siguiente en {name}.", "previous": f"Anterior en {name}.",
+               "restart": f"Desde el principio: {title}.",
+               "toggle": (f"Reanudando {title} en {name}." if r.get("playing")
+                          else f"En pausa ({name}).")}[what]
+        if what in ("play", "toggle") and r.get("playing") is False:
+            msg = (f"Le he dado al play en {name}, pero no empieza: puede que el navegador "
+                   "no deje reproducir sin tocar la página. Dale tú al play una vez.")
+            return Result(False, msg)
+        return Result(True, msg)
+
     def now_playing(self, tabs: list[dict] | None) -> Result:
         """Qué suena: la pestaña que suena (o la de YouTube Music / YouTube) y, sin la
         extensión, lo que diga playerctl."""
@@ -1677,7 +1737,20 @@ class CommandEngine:
             return Result(True, f"Cerrada «{_short(hits[0].get('title', ''))}».")
         return Result(True, f"Cerradas {len(hits)} pestañas.")
 
-    def media(self, what: str) -> Result:
+    def media(self, what: str, site: str = "") -> Result:
+        """Play, pausa, siguiente… Con la extensión y YouTube / YouTube Music abiertos, en
+        su pestaña (playerctl no distingue pestañas: le daría al último reproductor del
+        navegador). Si no, playerctl."""
+        tabs = self.browser_tabs()
+        if tabs is not None:
+            r = self.media_in_tab(what, site, tabs)
+            if r is not None:
+                return r
+        if site and tabs is not None and what == "play":    # no está abierto: se abre
+            return self.open_url(self.sites()[site]["url"], SITE_NAMES[site])
+        if site:
+            return Result(False, self.NO_BROWSER if tabs is None else
+                          f"No tienes {SITE_NAMES[site]} abierto en el navegador.")
         if not self.runner.which("playerctl"):
             return Result(False, "Para controlar la música hace falta playerctl "
                                  "(sudo apt install playerctl).")

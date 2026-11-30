@@ -174,16 +174,18 @@ const HANDLERS = {
 // Estas funciones se ejecutan en la página (YouTube / YouTube Music), así que no pueden
 // usar nada de fuera: todo lo que necesitan va dentro.
 
-function pagePlayer(action, value) {
+async function pagePlayer(action, value) {
   const ytm = location.hostname === "music.youtube.com";
   const p = document.getElementById("movie_player");
   const api = p && typeof p.getVolume === "function" ? p : null;
   const video = document.querySelector("video");
   const text = (el) => ((el && el.textContent) || "").trim().replace(/\s+/g, " ");
-  const md = navigator.mediaSession && navigator.mediaSession.metadata;
-  const title = (md && md.title) ||
-    text(document.querySelector("ytmusic-player-bar .title")) ||
-    text(document.querySelector("ytd-watch-metadata h1")) || document.title;
+  const getTitle = () => {
+    const md = navigator.mediaSession && navigator.mediaSession.metadata;
+    return (md && md.title) || text(document.querySelector("ytmusic-player-bar .title")) ||
+      text(document.querySelector("ytd-watch-metadata h1")) || document.title;
+  };
+  const title = getTitle();
 
   if (["like", "dislike", "unlike"].includes(action)) {
     const label = (b) => ((b && (b.getAttribute("aria-label") || b.getAttribute("title"))) || "")
@@ -227,6 +229,37 @@ function pagePlayer(action, value) {
   }
 
   if (!api && !video) return {error: "no hay ningún vídeo ni canción en esta pestaña"};
+
+  if (["play", "pause", "toggle", "next", "previous", "restart"].includes(action)) {
+    const isPlaying = () => (api && typeof api.getPlayerState === "function")
+      ? api.getPlayerState() === 1 : !!video && !video.paused;
+    const play = () => {
+      if (api && typeof api.playVideo === "function") api.playVideo();
+      else video.play().catch(() => {});
+    };
+    const pause = () => {
+      if (api && typeof api.pauseVideo === "function") api.pauseVideo();
+      else video.pause();
+    };
+    const clickBar = (sel) => {                 // YouTube Music: botones de la barra
+      const b = ytm && document.querySelector("ytmusic-player-bar " + sel);
+      if (b) b.click();
+      return !!b;
+    };
+    if (action === "play") play();
+    else if (action === "pause") pause();
+    else if (action === "toggle") { if (isPlaying()) pause(); else play(); }
+    else if (action === "next") {
+      if (!clickBar(".next-button") && api && api.nextVideo) api.nextVideo();
+    } else if (action === "previous") {
+      if (!clickBar(".previous-button") && api && api.previousVideo) api.previousVideo();
+    } else if (action === "restart") {
+      if (api && api.seekTo) api.seekTo(0, true); else video.currentTime = 0;
+      play();
+    }
+    await new Promise((ok) => setTimeout(ok, 700));
+    return {playing: isPlaying(), title: getTitle()};
+  }
   const getVol = () => (api ? api.getVolume() : Math.round(video.volume * 100));
   const isMuted = () => (api ? api.isMuted() : video.muted);
   const syncSlider = (n) => {               // YouTube Music: la barra de volumen de la interfaz

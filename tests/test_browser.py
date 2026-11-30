@@ -445,3 +445,71 @@ def test_ventana_dialogo_navegador(win, no_real_browser):
     d._install()
     assert "Registrado, pero" in d.status.text() and "Chromium" in d.where.text()
     d.deleteLater()
+
+
+# ----------------------------------------------------------------- play / pausa por pestaña
+@pytest.mark.parametrize("text,what,site", [
+    ("Sigue reproduciendo la música que está puesta en YouTube Music.", "play", "youtube_music"),
+    ("Ahora sigue con la música que está puesta en YouTube Music.", "play", "youtube_music"),
+    ("Quiero que me ponga la música de YouTube Music.", "play", "youtube_music"),
+    ("ponme la música de youtube music", "play", "youtube_music"),
+    ("dale al play en youtube music", "play", "youtube_music"),
+    ("pausa youtube", "pause", "youtube"),
+    ("pausa el vídeo de la pestaña de youtube", "pause", "youtube"),
+    ("siguiente canción en youtube music", "next", "youtube_music"),
+    ("pausa la música", "pause", ""),
+    ("sigue", "play", ""),
+])
+def test_reglas_play_por_sitio(eng, text, what, site):
+    a = eng.plan(text)
+    assert (a.kind, a.target, a.query) == ("media", what, site)
+
+
+SUENA_YT = [dict(t, audible=t["id"] == 2) for t in TABS]       # suena el vídeo de YouTube
+
+
+def test_play_en_youtube_music_pausa_el_video(eng):
+    eng.browser.tabs_list = SUENA_YT
+    eng.browser.replies["player"] = lambda a: {"playing": a["action"] != "pause",
+                                               "title": "Bohemian Rhapsody"}
+    r = eng.execute(eng.plan("sigue con la música que está puesta en youtube music"))
+    assert r.message == "Reanudando «Bohemian Rhapsody» en YouTube Music."
+    assert eng.browser.calls == [("player", {"tabId": 3, "action": "play"}),
+                                 ("player", {"tabId": 2, "action": "pause"})]
+    assert not eng.runner.ran                                   # nada de playerctl
+
+
+def test_pausa_lo_que_suena(eng):
+    eng.browser.tabs_list = [dict(t, audible=t["id"] in (2, 3)) for t in TABS]
+    eng.browser.replies["player"] = {"playing": False, "title": "x"}
+    assert eng.execute(eng.plan("pausa")).message.startswith("En pausa")
+    assert [c[1]["tabId"] for c in eng.browser.calls] == [2, 3]
+
+
+def test_play_que_no_empieza(eng):
+    eng.browser.replies["player"] = {"playing": False, "title": "x"}
+    r = eng.execute(eng.plan("dale al play en youtube music"))
+    assert not r.ok and "Dale tú al play" in r.message
+
+
+def test_sin_youtube_abierto(eng):
+    eng.browser.tabs_list = [TABS[0]]
+    eng.execute(eng.plan("pausa"))                              # otro reproductor: playerctl
+    assert eng.runner.ran[-1] == ["playerctl", "pause"]
+    r = eng.execute(eng.plan("ponme la música de youtube music"))   # no está: se abre
+    assert eng.browser.calls[-1] == ("open", {"url": "https://music.youtube.com"})
+    assert r.ok
+    eng.browser.tabs_list = None                                # sin extensión: playerctl
+    eng.execute(eng.plan("sigue"))
+    assert eng.runner.ran[-1] == ["playerctl", "play"]
+    assert "🌐 Navegador" in eng.execute(eng.plan("pausa youtube")).message
+
+
+def test_modelo_media_con_sitio(eng):
+    a = eng.action_from_model(json.dumps({"action": "media", "target": "play",
+                                          "query": "youtube_music", "reply": ""}))
+    assert (a.kind, a.target, a.query) == ("media", "play", "youtube_music")
+    a = eng.action_from_model(json.dumps({"action": "media", "target": "play",
+                                          "query": "spotify", "reply": ""}))
+    assert a.query == ""
+    assert "query = youtube_music" in eng.model_prompt()
