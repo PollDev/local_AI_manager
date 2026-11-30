@@ -66,7 +66,8 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
     [[ -f "$SRC/nm_uninstall.py" ]] || UN=(false)
 
     local program=("$APP_DIR" "$VENV" "$BASE/local_ai_bridge.zip" "$LOG"
-                   "$BASE/_blender_task.py" "$BASE/run" "$LAUNCHER" "$DESKTOP" "$OLD_DESKTOP")
+                   "$BASE/_blender_task.py" "$BASE/run" "$BASE/browser_host" "$BASE/browser_ext"
+                   "$LAUNCHER" "$DESKTOP" "$OLD_DESKTOP")
     [[ -n "${XDG_RUNTIME_DIR:-}" ]] && program+=("$XDG_RUNTIME_DIR/local-ai-manager"
                                                "$XDG_RUNTIME_DIR/local-ai-manager.sock")
     # el nombre de antes, solo si es la redirección que deja el instalador
@@ -111,6 +112,10 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
     else
         echo "  ✓ Ninguno lanza la app"
     fi
+
+    echo "→ Extensión del navegador: su registro en los navegadores…"
+    "${UN[@]}" browser-remove || true
+    echo "  (la extensión en sí se quita en brave://extensions o chrome://extensions)"
 
     echo "→ Quitando el programa…"
     remove "${program[@]}"
@@ -275,13 +280,14 @@ fi
 echo "→ Copiando la app a $APP_DIR"
 mkdir -p "$APP_DIR"
 rm -f "$APP_DIR"/nm_*.py                 # sin restos de versiones anteriores
-rm -rf "$APP_DIR"/blender_bridge "$APP_DIR"/blender_docs
+rm -rf "$APP_DIR"/blender_bridge "$APP_DIR"/blender_docs "$APP_DIR"/browser_ext
 cp "$SRC"/local_ai_manager.py "$SRC"/nm_*.py "$APP_DIR"/
 mkdir -p "$APP_DIR"/blender_bridge                 # extensión para Blender (Local AI Bridge)
 cp "$SRC"/blender_bridge/__init__.py "$SRC"/blender_bridge/blender_manifest.toml "$APP_DIR"/blender_bridge/
 # documentación de Blender (API + manual) y su buscador, de Blender Lab MCP (GPL-3.0-or-later)
 cp -r "$SRC"/blender_docs "$APP_DIR"/
 find "$APP_DIR"/blender_docs -name "__pycache__" -type d -prune -exec rm -rf {} +
+cp -r "$SRC"/browser_ext "$APP_DIR"/              # extensión del navegador (órdenes)
 cp "$SRC"/LICENSE "$SRC"/NOTICE.md "$APP_DIR"/ 2>/dev/null || true
 cp "$SRC"/VERSION "$APP_DIR"/ 2>/dev/null || echo "dev" > "$APP_DIR"/VERSION
 cp "$SRC"/install.sh "$APP_DIR"/                  # para desinstalar sin el zip

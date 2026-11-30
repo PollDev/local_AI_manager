@@ -166,6 +166,12 @@ def installed(tmp_path):
     (h / ".local/share/applications").mkdir(parents=True)
     (h / ".local/share/applications/local-ai-manager.desktop").write_text("[Desktop Entry]")
     _copy(h / ".config/blender/5.2/scripts/addons/local_ai_bridge")
+    nmh = h / ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+    nmh.mkdir(parents=True)
+    (nmh / "com.localaimanager.browser.json").write_text("{}")
+    (nmh / "otro.programa.json").write_text("{}")             # de otra extensión: se queda
+    (base / "browser_host").write_text("#!/bin/sh\n")
+    (base / "browser_ext").mkdir()
     return h
 
 
@@ -190,6 +196,9 @@ def test_desinstala_todo(installed, tmp_path):
     assert not (installed / ".local/bin/nemotron-manager").exists()
     assert not (installed / ".local/share/applications/local-ai-manager.desktop").exists()
     assert not (installed / ".config/blender/5.2/scripts/addons/local_ai_bridge").exists()
+    nmh = installed / ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+    assert not (nmh / "com.localaimanager.browser.json").exists()
+    assert (nmh / "otro.programa.json").exists()
     assert "✓ Local AI Manager desinstalado." in r.stdout
     assert "Se queda en tu equipo" not in r.stdout
 

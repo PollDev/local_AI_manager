@@ -1,0 +1,9 @@
+<!doctype html><html><head><title>Buscar - YouTube Music</title></head><body>
+<script>
+setTimeout(() => {   // los resultados llegan tarde, como en la web de verdad
+  const q = new URLSearchParams(location.search).get("q");
+  document.body.innerHTML = `<ytmusic-card-shelf-renderer><span class="title">${q} (top)</span>
+    <ytmusic-play-button-renderer onclick="location.href='/watch?v=zz'">▶</ytmusic-play-button-renderer>
+    </ytmusic-card-shelf-renderer>`;
+}, 1200);
+</script></body></html>

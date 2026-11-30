@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Local AI Manager",
+  "version": "1.0",
+  "description": "Deja que las órdenes rápidas de Local AI Manager (en tu PC) cambien de pestaña y controlen YouTube y YouTube Music: volumen, me gusta y buscar y poner canciones.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuDnrISYyeEYYgyF4syIb2E71Dmch3LMSi8EEUp+Z5bFdN92pyzQeW2nbIhhfZ0XuHuLf97n/Pl53eznspsiWQRBw+Dwd5E3T/Deuibyre7otDy3z3LFHfopLedC7zjpIZGlPR+KugO1xyQ5AG4FUGZMWaFeHP1bbaKPPRXuODb5Mg7Hr9FjFRm4zqdRHbcGS/TtUV88Cdh7j3HN1otUFfy0KJ5WZjaRe0lgSoWAl2o03pFdsKS/p3VPxRKHvNs98+XQabIzC+xT5xNKrHIa3R0fRFkhUgWxec8LFg1dtlH6Bxa0QWP51gT3ohP6+xq7gEgf6voRKykNM4kS2oIC6ZwIDAQAB",
+  "minimum_chrome_version": "116",
+  "background": {"service_worker": "background.js"},
+  "permissions": ["tabs", "scripting", "nativeMessaging", "alarms"],
+  "host_permissions": ["https://www.youtube.com/*", "https://music.youtube.com/*"]
+}

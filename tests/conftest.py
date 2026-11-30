@@ -17,6 +17,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+@pytest.fixture(autouse=True)
+def no_real_browser(tmp_path_factory, monkeypatch):
+    """Nunca el navegador de verdad: ni sus sockets ni sus carpetas de configuración."""
+    import nm_browser
+    base = tmp_path_factory.mktemp("browser")
+    monkeypatch.setattr(nm_browser, "socket_dir", lambda: base / "run")
+    monkeypatch.setattr(nm_browser, "config_home", lambda: base / "config")
+    monkeypatch.setattr(nm_browser, "data_dir", lambda: base / "data")
+    return base
+
+
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
     """Carpeta raíz permitida + papelera, undo y backups aislados."""

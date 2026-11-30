@@ -17,6 +17,10 @@ YouTube Music», «pausa la música», «sube el volumen», «cierra la calculad
 - Temporizadores y recordatorios: «pon un temporizador de 10 minutos», «recuérdame en media
   hora sacar la pizza», «despiértame mañana a las 7», «¿cuánto queda?», «cancela el
   temporizador». Los guarda un TimerStore (nm_timers) y avisa la pestaña Órdenes.
+- Navegador (con la extensión, ver nm_browser): reconoce las pestañas abiertas («ve a la
+  pestaña de Gmail», «cierra esta pestaña», «¿qué pestañas tengo?»), va a la pestaña de un
+  sitio si ya está abierta y, en YouTube y YouTube Music, sube o baja el volumen del vídeo,
+  da «me gusta», dice qué suena y busca y pone lo que se le pida en su propia pestaña.
 - Las webs se abren en el navegador por defecto (xdg-settings). Si ya está abierto, la
   página sale en una pestaña nueva de su ventana (así funcionan Chromium, Brave y
   Firefox al recibir una URL) y se trae la ventana al frente.
@@ -43,6 +47,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nm_browser import (BrowserError, BrowserLink, PLAYER_SITES, find_tabs, player_tab,
+                        site_of, tab_for_url)
 from nm_timers import (MAX_SECONDS, TimerStore, find_clock, find_duration, fmt_clock,
                        fmt_duration, strip_day_words, words_to_numbers)
 
@@ -521,6 +527,8 @@ class Action:
     path: str = ""              # open_folder: la carpeta
     seconds: int = 0            # timer: duración (0 = a una hora: `due`)
     due: float = 0.0            # timer a una hora (epoch)
+    value: int = 0              # player: volumen pedido (volume_set) o cuánto subir/bajar
+    play: bool = False          # search: poner el primer resultado (no solo buscar)
     voice: bool = False         # se pidió hablando (el aviso se dirá en voz alta)
 
     def describe(self) -> str:
@@ -530,6 +538,7 @@ class Action:
                 "close_app": f"cerrar {self.label}", "blender": "abrir Blender",
                 "open_folder": f"abrir la carpeta {self.label}",
                 "timer": f"poner {self.label}", "timers": f"temporizadores: {self.target}",
+                "tab": f"pestañas: {self.target}", "player": f"reproductor: {self.target}",
                 "reply": self.label}.get(self.kind, self.kind)
 
 
@@ -611,6 +620,57 @@ CANCEL_RE = re.compile(r"^" + CANCEL_VERB + r"\s+(?:(todos|todas)\s+)?(?:el|la|l
 CANCEL_REF_RE = re.compile(r"^" + CANCEL_VERB + r"\s+(?:el|la)\s+(?:de|del|para)\s+(.+)$")
 LABEL_EDGE_RE = re.compile(r"^(?:que|de|para|y|por|a|en|dentro de)\s+|\s+(?:y|de|para|en)$")
 
+# navegador: el reproductor de YouTube / YouTube Music y las pestañas
+_POBJ = r"(cancion|tema|video|youtube music|youtube)"
+_PART = r"(?:(?:a|al|de|del|en)\s+)?(?:(?:la|esta|esa|el|este|ese)\s+)?"
+_PSITE = r"(?:\s+(?:de|en)\s+(youtube music|youtube))?"       # «el vídeo de YouTube»
+PLAYER_RULES = [
+    (re.compile(r"^(?:sube(?:le)?|subir|aumenta(?:le)?)\s+(?:un poco\s+)?(?:(?:el\s+)?(?:volumen|"
+                r"sonido)\s+)?" + _PART + _POBJ + _PSITE + r"(?:\s+un poco)?$"), "volume_up"),
+    (re.compile(r"^(?:baja(?:le)?|bajar|disminuye|disminuyele)\s+(?:un poco\s+)?(?:(?:el\s+)?"
+                r"(?:volumen|sonido)\s+)?" + _PART + _POBJ + _PSITE + r"(?:\s+un poco)?$"),
+     "volume_down"),
+    (re.compile(r"^(?:silencia|mutea|quita el sonido)\s+" + _PART + _POBJ + _PSITE + "$"), "mute"),
+    (re.compile(r"^(?:quita(?:le)? el silencio|activa el sonido|desmutea|devuelve el sonido)"
+                r"\s+" + _PART + _POBJ + _PSITE + "$"), "unmute"),
+]
+PLAYER_SET_RE = re.compile(r"^(?:pon(?:me|le)?\s+)?(?:el\s+)?(?:volumen\s+(?:de|del|a|al)\s+)?"
+                           r"(?:(?:la|esta|el|este)\s+)?" + _POBJ +
+                           r"\s+(?:al|a|en)\s+(\d{1,3})(?:\s+por ciento)?$")
+_SONG = r"(?:\s+(?:a\s+|al\s+)?(?:(?:la|esta|esa|el|este|ese)\s+)?(?:cancion|tema|video))?"
+LIKE_RE = re.compile(r"^(?:dale|da|pon(?:le)?|marca(?:la|lo)?|deja(?:le)?)\s+(?:un\s+|a\s+|al\s+)?"
+                     r"(?:like|me gusta|megusta|corazon)" + _SONG + "$|"
+                     r"^(?:esta|este|esa|ese)\s+(?:cancion|tema|video)\s+me\s+(?:gusta|encanta|"
+                     r"mola)(?:\s+mucho)?$|"
+                     r"^me\s+(?:gusta|encanta|mola)\s+(?:mucho\s+)?(?:esta|este|esa|ese)\s+"
+                     r"(?:cancion|tema|video)(?:\s+mucho)?$|"
+                     r"^marca(?:la|lo)? como me gusta$|^guarda(?:la|lo)? en (?:me gusta|favoritos)$")
+LIKE_BARE_RE = re.compile(r"^(?:me\s+(?:gusta|encanta|mola)(?:\s+mucho)?|like)$")
+UNLIKE_RE = re.compile(r"^(?:quita(?:le)?|borra)\s+(?:el\s+)?(?:like|me gusta)" + _SONG + "$|"
+                       r"^ya no me gusta" + _SONG + "$")
+DISLIKE_RE = re.compile(r"^no me gusta(?:\s+(?:nada\s+)?(?:esta|este|esa|ese)\s+(?:cancion|tema|"
+                        r"video))?(?:\s+nada)?$|^(?:dale|da|pon(?:le)?)\s+(?:a\s+|un\s+)?"
+                        r"(?:no me gusta|dislike)" + _SONG + "$|^dislike$|"
+                        r"^(?:esta|este|esa|ese)\s+(?:cancion|tema|video)\s+no me gusta(?:\s+nada)?$")
+NOW_PLAYING_RE = re.compile(r"^(?:que|cual)\s+(?:cancion|tema|video)\s+(?:es esta|es este|es esto|"
+                            r"suena|esta sonando|estoy escuchando|es)$|"
+                            r"^que (?:suena|esta sonando|estoy escuchando)$|"
+                            r"^como se llama (?:esta|este|la|el)\s+(?:cancion|tema|video)$|"
+                            r"^(?:quien canta|de quien es) (?:esto|esta cancion|este tema)$")
+TAB_FOCUS_RE = re.compile(r"^(?:ve|vete|pasa|pasame|cambia|cambiame|llevame|salta|vuelve|ir)\s+"
+                          r"(?:a|al)\s+(?:la\s+)?(?:pestana|tab)\s+(?:de\s+|del\s+)?(.+)$|"
+                          r"^(?:abre|muestrame|ensename|pon(?:me)?)\s+la\s+(?:pestana|tab)\s+"
+                          r"(?:de\s+|del\s+)?(.+)$")
+TAB_CLOSE_RE = re.compile(r"^(?:cierra(?:me)?|quita)\s+(?:la\s+|las\s+|esta\s+|esa\s+)?"
+                          r"(pestanas?|tabs?)(?:\s+(?:de|del)\s+(.+))?$")
+TAB_LIST_RE = re.compile(r"^(?:que|cuales|cuantas)\s+pestanas\s+(?:tengo|hay)(?:\s+abiertas)?$|"
+                         r"^(?:lista(?:me)?|dime)\s+(?:las\s+|mis\s+)?pestanas(?:\s+abiertas)?$")
+SITE_NAMES = {"youtube_music": "YouTube Music", "youtube": "YouTube"}
+
+
+def obj_site(word: str) -> str:
+    return {"youtube music": "youtube_music", "youtube": "youtube"}.get(word, "")
+
 
 # ============================================================ memoria
 REPEAT_RE = re.compile(r"^(?:otra vez|otra|otro|de nuevo|repite(?:lo)?|repitelo|una vez mas|"
@@ -682,6 +742,11 @@ class CommandMemory:
         return out
 
 
+def _short(s: str, n: int = 45) -> str:
+    s = " ".join((s or "").split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
 def _cap(s: str) -> str:
     return s[:1].upper() + s[1:]
 
@@ -693,6 +758,10 @@ def action_json(a: Action, result: str) -> dict:
         target = a.app.name if a.app else a.label
     elif a.kind in ("open_url", "search", "blender", "open_folder"):
         target = a.label
+    elif a.kind == "player" and a.target == "volume_set":
+        target = str(a.value)
+    elif a.kind == "search" and a.play:
+        kind, target = "play", a.target
     elif a.kind == "timer":
         target = str(a.seconds) if a.seconds else \
             dt.datetime.fromtimestamp(a.due).strftime("%Y-%m-%d %H:%M")
@@ -703,7 +772,8 @@ def action_json(a: Action, result: str) -> dict:
 
 class CommandEngine:
     def __init__(self, cfg: dict | None = None, index: AppIndex | None = None,
-                 runner: Runner | None = None, timers: TimerStore | None = None):
+                 runner: Runner | None = None, timers: TimerStore | None = None,
+                 browser: BrowserLink | None = None):
         """timers: dónde se guardan los temporizadores. None (p. ej. `--do` con la app
         cerrada): no se pueden poner, porque nadie quedaría para avisar."""
         self.cfg = cfg if cfg is not None else {}
@@ -717,6 +787,7 @@ class CommandEngine:
         self.runner = runner or Runner()
         self.memory = CommandMemory(int(ccfg["memory_turns"]), float(ccfg["memory_minutes"]))
         self.timers = timers
+        self.browser = browser if browser is not None else BrowserLink()
         self.now = dt.datetime.now                  # las pruebas lo sustituyen
 
     # --------------------------------------------------------- datos
@@ -915,6 +986,37 @@ class CommandEngine:
             return Action("timers", target="cancel", query=m.group(1))
         return None
 
+    def _browser_rule(self, t: str) -> Action | None:
+        """Pestañas y reproductor de YouTube / YouTube Music."""
+        for rx, what in PLAYER_RULES:
+            m = rx.match(t)
+            if m:
+                return Action("player", target=what, query=obj_site(m.group(2) or m.group(1)))
+        m = PLAYER_SET_RE.match(words_to_numbers(t))
+        if m:
+            return Action("player", target="volume_set", query=obj_site(m.group(1)),
+                          value=min(100, int(m.group(2))))
+        if UNLIKE_RE.match(t):
+            return Action("player", target="unlike")
+        if DISLIKE_RE.match(t):
+            return Action("player", target="dislike")
+        if LIKE_RE.match(t):
+            return Action("player", target="like")
+        if LIKE_BARE_RE.match(t):                 # «me gusta» a secas: en los asistentes, no
+            return Action("player", target="like", explicit=False)
+        if NOW_PLAYING_RE.match(t):
+            return Action("player", target="now_playing")
+        if TAB_LIST_RE.match(t):
+            return Action("tab", target="list")
+        m = TAB_CLOSE_RE.match(t)
+        if m:
+            plural = m.group(1).endswith("s")
+            return Action("tab", target="close_all" if plural else "close", query=m.group(2) or "")
+        m = TAB_FOCUS_RE.match(t)
+        if m:
+            return Action("tab", target="focus", query=m.group(1) or m.group(2))
+        return None
+
     # --------------------------------------------------------- reglas
     def plan(self, text: str) -> Action | None:
         """Camino rápido, sin modelo. None si no es (claramente) una orden."""
@@ -933,6 +1035,9 @@ class CommandEngine:
         if m:
             return self._timer(m.group(2), raw, reminder=m.group(1) != "despiertame")
         a = self._timers_query(t)
+        if a:
+            return a
+        a = self._browser_rule(t)
         if a:
             return a
         for rx, what in MEDIA_RULES:
@@ -963,7 +1068,7 @@ class CommandEngine:
             if mm and self.find_site(mm.group(2)):        # «pon lofi en youtube»
                 site = self.find_site(mm.group(2))
                 if self.sites()[site].get("search"):
-                    return self._search(site, mm.group(1))
+                    return self._search(site, mm.group(1), play=True)
             site = self.find_site(what)
             if site:
                 return self._site(site)
@@ -972,12 +1077,15 @@ class CommandEngine:
             mm = re.match(r"^(?:musica|canciones|la cancion|cancion|el disco|el album|"
                           r"algo)\s+(?:de\s+)?(.+)$", what)
             if mm:
-                return self._search(MUSIC_SITE, mm.group(1))
+                return self._search(MUSIC_SITE, mm.group(1), play=True)
+            mm = re.match(r"^(?:el|un|algun)\s+video\s+(?:de\s+)?(.+)$", what)
+            if mm:                                      # «pon el vídeo de …» → YouTube
+                return self._search("youtube", mm.group(1), play=True)
             if not verb.startswith("pon"):               # «reproduce lofi», «toca Queen»
-                return self._search(MUSIC_SITE, what, explicit=False)
+                return self._search(MUSIC_SITE, what, explicit=False, play=True)
             mm = re.match(r"^a\s+(.+)$", what)          # «ponme a Rosalía»
             if mm:
-                return self._search(MUSIC_SITE, mm.group(1), explicit=False)
+                return self._search(MUSIC_SITE, mm.group(1), explicit=False, play=True)
             return self._open_target(what, raw)
 
         m = OPEN_RE.match(t)
@@ -1017,11 +1125,12 @@ class CommandEngine:
         s = self.sites()[key]
         return Action("open_url", url=s["url"], label=s["name"])
 
-    def _search(self, key: str, query: str, explicit: bool = True) -> Action:
+    def _search(self, key: str, query: str, explicit: bool = True, play: bool = False) -> Action:
         s = self.sites()[key]
         query = query.strip()
         url = s["search"].replace("{q}", urllib.parse.quote_plus(query))
-        return Action("search", url=url, label=s["name"], query=query, explicit=explicit)
+        return Action("search", target=key, url=url, label=s["name"], query=query,
+                      explicit=explicit, play=play and key in PLAYER_SITES)
 
     def _open_target(self, target: str, raw: str) -> Action | None:
         target = IN_BROWSER_RE.sub("", target).strip()
@@ -1062,7 +1171,8 @@ class CommandEngine:
         return {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["open_app", "open_site", "search", "media",
                                                   "volume", "close_app", "open_folder",
-                                                  "timer", "timers", "none"]},
+                                                  "timer", "timers", "play", "player", "tab",
+                                                  "none"]},
             "target": {"type": "string"},
             "query": {"type": "string"},
             "reply": {"type": "string"}},
@@ -1081,6 +1191,14 @@ class CommandEngine:
             "- open_site: target = clave de un sitio de la lista.\n"
             "- search: target = clave de un sitio, query = lo que hay que buscar "
             f"(música → {MUSIC_SITE}).\n"
+            "- play: poner una canción o un vídeo (busca y pone el primer resultado). target "
+            "= youtube_music (música, por defecto) o youtube (vídeos), query = qué poner.\n"
+            "- player: el reproductor de YouTube / YouTube Music en el navegador (no el "
+            "volumen del PC). target = volume_up | volume_down | mute | unmute | like (me "
+            "gusta) | dislike | unlike (quitar el me gusta) | now_playing (qué suena) o un "
+            "número 0-100 (volumen del vídeo). query = youtube_music, youtube o vacío.\n"
+            "- tab: pestañas del navegador. target = focus (ir a una) | close | close_all | "
+            "list; query = cuál («gmail», «la de youtube»; vacío = la actual).\n"
             "- media: target = play | pause | toggle | next | previous | restart (la canción "
             "desde el principio).\n"
             "- volume: target = up | down | mute | unmute o un número 0-100.\n"
@@ -1195,6 +1313,26 @@ class CommandEngine:
                     return Action("timer", target=kind2, due=c[0], query=query[:200],
                                   label=what, source="model")
             return no
+        if kind == "play":
+            key = target if target in PLAYER_SITES else MUSIC_SITE
+            if not query:
+                return no
+            a = self._search(key, query, play=True)
+            a.source = "model"
+            return a
+        if kind == "player":
+            site = query if query in PLAYER_SITES else ""
+            if target in ("volume_up", "volume_down", "mute", "unmute", "like", "dislike",
+                          "unlike", "now_playing"):
+                return Action("player", target=target, query=site, source="model")
+            if target.isdigit():
+                return Action("player", target="volume_set", query=site,
+                              value=min(100, int(target)), source="model")
+            return no
+        if kind == "tab" and target in ("focus", "close", "close_all", "list"):
+            if target == "focus" and not query:
+                return no
+            return Action("tab", target=target, query=query[:100], source="model")
         if kind == "timers" and target in ("list", "cancel", "cancel_all"):
             return Action("timers", target=target, query=query[:100], source="model")
         if kind == "media" and target in ("play", "pause", "toggle", "next", "previous",
@@ -1255,9 +1393,14 @@ class CommandEngine:
                 return Result(True, f"{a.app.name} ya estaba abierto: te lo traigo.")
             self.launch(a.app)
             return Result(True, f"Abriendo {a.app.name}.")
-        if a.kind in ("open_url", "search"):
-            return self.open_url(a.url, a.label if a.kind == "open_url"
-                                 else f"«{a.query}» en {a.label}")
+        if a.kind == "open_url":
+            return self.open_url(a.url, a.label)
+        if a.kind == "search":
+            return self.search(a)
+        if a.kind == "player":
+            return self.player(a)
+        if a.kind == "tab":
+            return self.tab(a)
         if a.kind == "media":
             return self.media(a.target)
         if a.kind == "volume":
@@ -1366,9 +1509,20 @@ class CommandEngine:
                 self.runner.spawn([player, sound])
         return msg
 
-    def open_url(self, url: str, label: str) -> Result:
+    def open_url(self, url: str, label: str, reuse: bool = True) -> Result:
         if not url.startswith(("https://", "http://")):
             return Result(False, "Solo abro direcciones web.")
+        tabs = self.browser_tabs()
+        if tabs is not None:                       # con la extensión: a su pestaña si ya está
+            t = tab_for_url(tabs, url) if reuse else None
+            try:
+                if t:
+                    self.browser.call("focus", {"tabId": t["id"]})
+                    return Result(True, f"{label} ya estaba abierto: te llevo a su pestaña.")
+                self.browser.call("open", {"url": url})
+                return Result(True, f"Abriendo {label} en una pestaña nueva.")
+            except BrowserError:
+                pass                               # se abre como siempre
         br = self.default_app("browser")
         if not br:
             self.runner.spawn(["xdg-open", url])
@@ -1384,6 +1538,144 @@ class CommandEngine:
         if wins is None:
             return Result(True, f"Abriendo {label} en {br.name}.")
         return Result(True, f"Abriendo {br.name} con {label}.")
+
+    # --------------------------------------------------------- navegador
+    NO_BROWSER = ("Para eso hace falta conectar el navegador: pestaña Órdenes → «🌐 "
+                  "Navegador…».")
+
+    def browser_tabs(self) -> list[dict] | None:
+        """Pestañas abiertas, o None si la extensión no está conectada."""
+        try:
+            return self.browser.tabs()
+        except (BrowserError, OSError):
+            return None
+
+    def search(self, a: Action) -> Result:
+        """Buscar (y con `play`, poner el primer resultado). Con la extensión, en la
+        pestaña de ese sitio si ya hay una; si no, en una nueva."""
+        label = f"«{a.query}» en {a.label}"
+        tabs = self.browser_tabs() if a.target in PLAYER_SITES or a.play else None
+        if tabs is not None and a.target in PLAYER_SITES:
+            same = [t for t in tabs if site_of(t) == a.target]
+            t = player_tab(same, a.target) if same else None
+            try:
+                r = self.browser.call("search_play", {
+                    "tabId": t["id"] if t else None, "site": a.target, "query": a.query,
+                    "play": a.play}, timeout=45 if a.play else 10)
+            except BrowserError as e:
+                if not a.play:
+                    return self.open_url(a.url, label, reuse=False)
+                return Result(False, f"He buscado {label}, pero no he podido ponerlo ({e}).")
+            if not a.play:
+                return Result(True, f"Buscando {label}.")
+            msg = f"Poniendo «{r.get('title') or a.query}» en {a.label}."
+            if r.get("paused"):
+                msg += " No ha empezado sola: dale al play (el navegador no deja reproducir sin tocar la página)."
+            return Result(True, msg)
+        if tabs is not None:
+            t = tab_for_url(tabs, a.url)
+            if t:
+                try:
+                    self.browser.call("open", {"url": a.url, "tabId": t["id"]})
+                    return Result(True, f"Buscando {label} en su pestaña.")
+                except BrowserError:
+                    pass
+        return self.open_url(a.url, label, reuse=False)
+
+    def player(self, a: Action) -> Result:
+        tabs = self.browser_tabs()
+        if a.target == "now_playing":
+            return self.now_playing(tabs)
+        if tabs is None:
+            return Result(False, self.NO_BROWSER)
+        t = player_tab(tabs, a.query)
+        if not t:
+            where = SITE_NAMES.get(a.query, "YouTube ni YouTube Music")
+            return Result(False, f"No tienes {where} abierto en el navegador.")
+        site = SITE_NAMES[site_of(t)]
+        try:
+            r = self.browser.call("player", {"tabId": t["id"], "action": a.target,
+                                             "value": a.value or None})
+        except BrowserError as e:
+            return Result(False, f"No he podido en {site}: {e}.")
+        title = r.get("title") or site
+        if a.target.startswith("volume"):
+            return Result(True, f"Volumen de {site} al {r.get('volume')} %.")
+        if a.target == "mute":
+            return Result(True, f"{site} en silencio.")
+        if a.target == "unmute":
+            return Result(True, f"{site} con sonido (al {r.get('volume')} %).")
+        done = bool(r.get("done"))
+        msgs = {"like": (f"Me gusta: «{title}».", f"Ya le habías dado a me gusta a «{title}»."),
+                "unlike": (f"Quitado el me gusta de «{title}».", f"«{title}» no tenía me gusta."),
+                "dislike": (f"No me gusta: «{title}».", f"Ya le habías dado a no me gusta a "
+                                                       f"«{title}».")}
+        return Result(True, msgs[a.target][0 if done else 1])
+
+    def now_playing(self, tabs: list[dict] | None) -> Result:
+        """Qué suena: la pestaña que suena (o la de YouTube Music / YouTube) y, sin la
+        extensión, lo que diga playerctl."""
+        if tabs:
+            t = next((t for t in tabs if t.get("audible")), None) or player_tab(tabs)
+            if t:
+                try:
+                    r = self.browser.call("now_playing", {"tabId": t["id"]})
+                except BrowserError:
+                    r = {}
+                if r.get("title"):
+                    who = f" de {r['artist']}" if r.get("artist") else ""
+                    head = "Está en pausa" if r.get("paused") else "Suena"
+                    return Result(True, f"{head}: «{r['title']}»{who}.")
+        if self.runner.which("playerctl"):
+            rc, out = self.runner.run(["playerctl", "metadata", "--format",
+                                       "{{artist}}\t{{title}}"])
+            if rc == 0 and out.strip():
+                artist, _, title = out.strip().partition("\t")
+                if title or artist:
+                    return Result(True, f"Suena: «{title or artist}»" +
+                                  (f" de {artist}." if title and artist else "."))
+        return Result(False, "No sé qué está sonando." if tabs is not None else
+                      "No hay nada sonando que pueda ver.")
+
+    def tab(self, a: Action) -> Result:
+        tabs = self.browser_tabs()
+        if tabs is None:
+            return Result(False, self.NO_BROWSER)
+        if a.target == "list":
+            if not tabs:
+                return Result(True, "No tienes pestañas abiertas.")
+            names = [_short(t.get("title") or t.get("url", "")) for t in tabs]
+            more = f" y {len(names) - 8} más" if len(names) > 8 else ""
+            return Result(True, f"Tienes {len(tabs)} pestaña{'s' if len(tabs) != 1 else ''}: "
+                          + "; ".join(names[:8]) + more + ".")
+        if a.target in ("close", "close_all") and not a.query:
+            cur = [t for t in tabs if t.get("active") and t.get("focused")]
+            hits = cur[:1]
+        else:
+            hits = find_tabs(tabs, a.query, normalize)
+            if not hits:
+                key = self.find_site(a.query)
+                t = tab_for_url(tabs, self.sites()[key]["url"]) if key else None
+                hits = [t] if t else []
+        if not hits:
+            return Result(False, f"No encuentro ninguna pestaña de «{a.query}».")
+        try:
+            if a.target == "focus":
+                t = next((t for t in hits if t.get("audible")), None) or \
+                    next((t for t in hits if t.get("focused")), hits[0])
+                self.browser.call("focus", {"tabId": t["id"]})
+                return Result(True, f"Te llevo a «{_short(t.get('title', ''))}».")
+            if a.target == "close" and len(hits) > 1:
+                return Result(True, f"Hay {len(hits)}: " + "; ".join(
+                    _short(t.get("title", "")) for t in hits[:6]) +
+                    f". Di «cierra las pestañas de {a.query}» para cerrarlas todas.")
+            for t in hits:
+                self.browser.call("close", {"tabId": t["id"]})
+        except BrowserError as e:
+            return Result(False, f"El navegador dice: {e}.")
+        if len(hits) == 1:
+            return Result(True, f"Cerrada «{_short(hits[0].get('title', ''))}».")
+        return Result(True, f"Cerradas {len(hits)} pestañas.")
 
     def media(self, what: str) -> Result:
         if not self.runner.which("playerctl"):

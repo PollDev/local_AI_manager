@@ -1,6 +1,7 @@
 """
 Ayudas de `install.sh --uninstall` que necesitan Python: quitar el puente de Blender
-(de las preferencias y sus archivos) y los atajos de Cinnamon que lanzan la app. Sin Qt.
+(de las preferencias y sus archivos), los atajos de Cinnamon que lanzan la app y el
+registro de la extensión en los navegadores. Sin Qt.
 
 Se usa desde el instalador con el Python del sistema (el entorno virtual se borra
 después), así que solo depende de la biblioteca estándar y de nm_common / nm_blender.
@@ -169,9 +170,18 @@ def remove_shortcuts(dump: str) -> list[str]:
 
 # ------------------------------------------------------------------ CLI
 def main(argv: list[str]) -> int:
-    """bridge-list | bridge-remove | shortcuts-list | shortcuts-remove | models-dir.
-    Los *-list devuelven 0 si hay algo que quitar y 1 si no."""
+    """bridge-list | bridge-remove | shortcuts-list | shortcuts-remove | browser-remove |
+    models-dir. Los *-list devuelven 0 si hay algo que quitar y 1 si no."""
     what = argv[0] if argv else ""
+    if what == "browser-remove":
+        import nm_browser                  # solo biblioteca estándar
+        gone = [p for p in nm_browser.uninstall_paths() if p.suffix == ".json"]
+        for p in gone:
+            p.unlink(missing_ok=True)
+            print(f"  · {p}")
+        if not gone:
+            print("  ✓ No estaba registrada")
+        return 0
     if what == "models-dir":
         print(expand(load_config().get("models_dir") or "~/models"))
         return 0

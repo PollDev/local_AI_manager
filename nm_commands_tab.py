@@ -12,6 +12,8 @@ Pestaña Órdenes: órdenes rápidas estilo Siri (abrir apps y webs, música, vo
   chat, notificación del escritorio, sonido y (si se pidieron hablando o con «Leer
   siempre») en voz alta. Se guardan en timers.json: lo que vence con la app cerrada se
   avisa al abrirla.
+- Navegador: «🌐 Navegador…» registra el programa de la extensión en los navegadores
+  Chromium y explica cómo cargarla. Con ella, pestañas y YouTube / YouTube Music.
 - `local-ai-manager --do "pon YouTube Music"` para atajos de teclado.
 """
 import html
@@ -20,10 +22,13 @@ import shutil
 import time
 import urllib.error
 
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                                QTextBrowser, QVBoxLayout, QWidget)
+
+import nm_browser
 
 import nm_common
 from nm_common import save_config
@@ -91,6 +96,94 @@ class SitesDialog(QDialog):
         self.accept()
 
 
+class BrowserDialog(QDialog):
+    """Conectar el navegador: registrar el programa y cargar la extensión."""
+
+    def __init__(self, link, parent=None):
+        super().__init__(parent)
+        self.link = link
+        self.setWindowTitle("Conectar el navegador")
+        self.resize(640, 460)
+        lay = QVBoxLayout(self)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        intro = QLabel(
+            "Con la extensión, las órdenes ven tus pestañas («ve a la pestaña de Gmail», "
+            "«cierra esta pestaña»), van a la pestaña de un sitio si ya está abierta y, en "
+            "YouTube y YouTube Music, suben o bajan el volumen del vídeo («baja el volumen "
+            "de la canción»), dan «me gusta», dicen qué suena y buscan y ponen lo que pidas "
+            "(«pon Bohemian Rhapsody»).<br>Solo navegadores de la familia Chromium (Brave, "
+            "Chrome, Chromium, Vivaldi, Edge). La extensión solo entiende esas órdenes y "
+            "solo habla con esta app.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+
+        lay.addWidget(QLabel("<b>1.</b> Registrar el programa de la extensión en tus navegadores:"))
+        row = QHBoxLayout()
+        self.install_btn = QPushButton("Registrar")
+        self.install_btn.clicked.connect(self._install)
+        self.where = QLabel()
+        self.where.setWordWrap(True)
+        row.addWidget(self.install_btn)
+        row.addWidget(self.where, 1)
+        lay.addLayout(row)
+
+        lay.addWidget(QLabel(
+            "<b>2.</b> En el navegador, abre <code>brave://extensions</code> (o "
+            "<code>chrome://extensions</code>), activa el <b>modo de desarrollador</b>, "
+            "pulsa <b>Cargar descomprimida</b> y elige esta carpeta:"))
+        row = QHBoxLayout()
+        self.path = QLineEdit(str(nm_browser.ext_dir()), readOnly=True)
+        copy = QPushButton("Copiar")
+        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.path.text()))
+        opn = QPushButton("Abrir carpeta")
+        opn.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(self.path.text())))
+        row.addWidget(self.path, 1)
+        row.addWidget(copy)
+        row.addWidget(opn)
+        lay.addLayout(row)
+        lay.addWidget(QLabel(
+            "<b>3.</b> Listo: se conecta sola cada vez que abres el navegador. Si no, "
+            "recarga la extensión (⟳) o reinicia el navegador y pulsa Comprobar.<br>"
+            "<span style='color:#888'>Al actualizar la app, la extensión se pone al día "
+            "sola; recárgala con ⟳ si algo no va.</span>"))
+        lay.addStretch(1)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        check = bb.addButton("Comprobar", QDialogButtonBox.ActionRole)
+        check.clicked.connect(self.refresh)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.refresh()
+
+    def _install(self):
+        try:
+            done = nm_browser.install()
+        except OSError as e:
+            QMessageBox.warning(self, "Navegador", f"No he podido registrarlo: {e}")
+            return
+        if not done:
+            QMessageBox.information(self, "Navegador", "No encuentro ningún navegador de la "
+                                    "familia Chromium en este equipo.")
+        self.refresh()
+
+    def refresh(self):
+        info = self.link.hello()
+        regs = nm_browser.installed_in()
+        if info:
+            self.status.setText(f"<b style='color:#2da44e'>✓ Conectado:</b> {info.get('browser')} "
+                                f"(extensión {info.get('version')}).")
+        elif regs:
+            self.status.setText("<b style='color:#d9a400'>Registrado, pero la extensión no "
+                                "está conectada</b>: falta el paso 2, o reiniciar el navegador.")
+        else:
+            self.status.setText("<b style='color:#d73a49'>✗ Sin conectar.</b>")
+        self.where.setText("Registrado en: " + ", ".join(regs) if regs else
+                           "Todavía no está registrado.")
+        self.install_btn.setText("Registrar otra vez" if regs else "Registrar")
+
+
 class CommandsTab(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -103,6 +196,7 @@ class CommandsTab(QWidget):
         self._pending_text = ""
         self._started = time.time()        # lo vencido antes: la app estaba cerrada
         self._build_ui()
+        self._update_extension()
         self.refresh_info()
         self.timer_clock = QTimer(self)
         self.timer_clock.setInterval(1000)
@@ -124,6 +218,10 @@ class CommandsTab(QWidget):
         self.info.setStyleSheet("color:#888")
         sites_btn = QPushButton("Sitios…")
         sites_btn.clicked.connect(self._edit_sites)
+        browser_btn = QPushButton("🌐 Navegador…")
+        browser_btn.setToolTip("Conectar el navegador: pestañas, y volumen, me gusta y poner "
+                               "canciones en YouTube y YouTube Music")
+        browser_btn.clicked.connect(self._browser_dialog)
         reload_btn = QPushButton("⟳ Apps")
         reload_btn.setToolTip("Volver a leer las apps instaladas y el navegador por defecto")
         reload_btn.clicked.connect(lambda: self.refresh_info(force=True))
@@ -136,6 +234,7 @@ class CommandsTab(QWidget):
         top.addWidget(self.enabled_chk)
         top.addWidget(self.info, 1)
         top.addWidget(self.forget_btn)
+        top.addWidget(browser_btn)
         top.addWidget(sites_btn)
         top.addWidget(reload_btn)
         lay.addLayout(top)
@@ -161,7 +260,9 @@ class CommandsTab(QWidget):
             "Queen», «pausa la música», «siguiente canción», «sube el volumen», «volumen al "
             "30», «cierra la calculadora», «abre github punto com», «abre Descargas», «pon un "
             "temporizador de 10 minutos», «recuérdame en media hora sacar la pizza», "
-            "«despiértame mañana a las 7», «¿cuánto queda?».<br>Si no es una orden que "
+            "«despiértame mañana a las 7», «¿cuánto queda?».<br>Con el navegador conectado "
+            "(🌐): «ve a la pestaña de Gmail», «baja el volumen de la canción», «me gusta esta "
+            "canción», «¿qué suena?», «pon Bohemian Rhapsody».<br>Si no es una orden que "
             "conozca y el servidor está listo, decide el modelo (solo entre estas acciones)."
             "<br>Se acuerda de las últimas órdenes: «otra vez», «ciérrala», «repite la "
             "canción»."
@@ -205,8 +306,13 @@ class CommandsTab(QWidget):
     def refresh_info(self, force: bool = False):
         self.engine.index.load(force=force)
         br = self.engine.default_app("browser")
+        try:
+            link = self.engine.browser.hello()
+        except OSError:
+            link = None
         self.info.setText(f"Navegador por defecto: {br.name if br else '— (se usará xdg-open)'}"
-                          f" · {len(self.engine.index.apps)} apps")
+                          f" · {len(self.engine.index.apps)} apps" +
+                          (f" · 🌐 {link.get('browser')} conectado" if link else ""))
         miss = missing_tools()
         self.warn.setText("Para " + " y ".join(TOOLS_HINT[t] for t in miss) +
                           " hace falta: sudo apt install " + " ".join(miss) if miss else "")
@@ -252,6 +358,18 @@ class CommandsTab(QWidget):
             self._line("⏹", f"Cancelados {len(pending)} temporizadores y recordatorios."
                        if len(pending) > 1 else f"Cancelado: {pending[0].title()}.", "#888")
         self.update_timers_label()
+
+    def _update_extension(self):
+        """Si ya está registrada, la copia de la extensión se pone al día con la app."""
+        try:
+            if nm_browser.installed_in() and nm_browser.needs_update():
+                nm_browser.install()
+        except OSError:
+            pass
+
+    def _browser_dialog(self):
+        BrowserDialog(self.engine.browser, self).exec()
+        self.refresh_info()
 
     def forget(self):
         self.engine.memory.clear()
@@ -350,7 +468,7 @@ class CommandsTab(QWidget):
         if not self.enabled:
             return None
         action = self.engine.plan(text)
-        if not action or (action.kind == "search" and not action.explicit):
+        if not action or not action.explicit:     # «busca X», «me gusta»: para el asistente
             return None
         self._line("🎤 Tú:" if voice else "Tú:", text)
         return self._do(action, voice, speaker, text)

@@ -2,6 +2,20 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.27
+- **Órdenes en el navegador** con una extensión propia (`browser_ext/`) y su programa de native messaging (`nm_browser_host.py`, `nm_browser.py`). Navegadores de la familia Chromium (Brave, Chrome, Chromium, Vivaldi, Edge).
+  - **Pestañas**: «¿qué pestañas tengo?», «ve a la pestaña de Gmail», «cierra esta pestaña», «cierra las pestañas de YouTube».
+  - Abrir un sitio que ya está abierto («pon YouTube Music») va a su pestaña; las búsquedas en un sitio abierto se hacen en su pestaña.
+  - **YouTube y YouTube Music**: volumen del vídeo o la canción («baja el volumen de la canción», «pon la canción al 30», «silencia el vídeo»), «me gusta esta canción» / «dale like» / «quítale el me gusta» / «no me gusta», «¿qué suena?» (también con `playerctl`, sin extensión).
+  - **Buscar y poner**: «pon la canción Bohemian Rhapsody», «ponme música de Queen», «reproduce lofi», «ponme el vídeo de …»: busca en su pestaña (o en una nueva) y pulsa el primer resultado. «Busca X en YouTube Music» solo busca.
+  - La pestaña: la que suena, si no la activa, si no YouTube Music antes que YouTube.
+  - Seguridad: la extensión solo habla con su programa (ID fijo), el programa solo escucha en un socket de archivo de tu usuario y la extensión solo entiende órdenes fijas (nada de ejecutar código). Permisos: pestañas y acceso solo a youtube.com y music.youtube.com.
+- Botón **🌐 Navegador…** en Órdenes: registra el programa en los navegadores (carpeta `NativeMessagingHosts`) y explica cómo cargar la extensión. La barra muestra «🌐 Brave conectado». La copia de la extensión se pone al día sola al actualizar la app.
+- Modelo de respaldo: acciones `play`, `player` y `tab`.
+- «Me gusta» a secas solo cuenta en la pestaña Órdenes (en los asistentes va al modelo).
+- Desinstalador: quita el registro del programa en los navegadores (no el de otras extensiones), el lanzador y la copia de la extensión.
+- Pruebas: el programa con una extensión simulada y lanzado como lo lanza el navegador, y una prueba de punta a punta con Chrome de verdad contra una página falsa de YouTube Music (`LAIM_E2E_BROWSER=…`). Ninguna prueba usa el navegador ni las carpetas de configuración de verdad.
+
 ### 1.26
 - **Abrir carpetas** desde Órdenes: «abre Descargas», «abre mis documentos», «abre las fotos», «abre la carpeta personal», «abre la papelera». Con el explorador de archivos por defecto.
   - Carpetas de usuario del sistema (`~/.config/user-dirs.dirs`) con sus nombres en español e inglés, las del asistente de archivos, las de trabajo de Blender y las de `commands.folders` en `config.json`.
