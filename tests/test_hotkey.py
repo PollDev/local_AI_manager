@@ -216,30 +216,3 @@ def test_senales_desde_el_hilo_del_atajo(win, qapp):
         qapp.processEvents()
         time.sleep(0.01)
     assert not win.assistant.recorder.active
-
-
-def test_dialogo_guardar_error_y_cancelar(win):
-    import nm_assistant
-    from PySide6.QtGui import QKeySequence
-    win.apply_hotkey()
-    d = nm_assistant.HotkeyDialog(win)
-    assert not win.hotkey.active                                # suelta mientras eliges
-    assert d.edit.keySequence().toString(QKeySequence.PortableText) == "Meta+H"
-    d.edit.setKeySequence(QKeySequence("Ctrl+Alt+Space"))
-    d._save()
-    assert d.result() == d.DialogCode.Accepted and win.hotkey.seq == "Ctrl+Alt+Space"
-    assert json.loads(win.cfg_file.read_text())["voice"]["hotkey"] == "Ctrl+Alt+Space"
-    # combinación ocupada: se dice y no se guarda
-    d = nm_assistant.HotkeyDialog(win)
-    d.edit.setKeySequence(QKeySequence("Ctrl+H"))
-    win.hotkey.fail = "Esa combinación ya la usa otro programa"
-    d._save()
-    assert "ya la usa" in d.status.text() and win.cfg["voice"]["hotkey"] == "Ctrl+Alt+Space"
-    win.hotkey.fail = ""
-    d.reject()                                                  # cancelar: vuelve la de antes
-    assert win.hotkey.seq == "Ctrl+Alt+Space"
-    # quitarla
-    d = nm_assistant.HotkeyDialog(win)
-    d.edit.clear()
-    d._save()
-    assert not win.hotkey.active and win.cfg["voice"]["hotkey"] == ""

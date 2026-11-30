@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nm_hotkey  # noqa: E402
+from nm_voice_tab import VoiceTab  # noqa: E402
 
 
 class _HotkeySignals(QObject):
@@ -277,6 +278,13 @@ class MainWindow(QMainWindow):
                                              self._hk_signals.released.emit)
         self._hk_tab = None
         self.tabs.addTab(self.commands, "Órdenes")
+        self.voice = VoiceTab(self)                  # toda la configuración de la voz
+        self.voice.changed.connect(self.assistant.on_voice_changed)
+        self.voice.changed.connect(self.blender_assistant.on_voice_changed)
+        self.tabs.addTab(self.voice, "Voz")
+        self.tabs.currentChanged.connect(
+            lambda _i: self.voice.stop_test() if self.tabs.currentWidget() is not self.voice
+            else self.voice.refresh())
         self.setCentralWidget(self.tabs)
         self.resize(820, 680)
         self.statusBar()
@@ -724,8 +732,7 @@ class MainWindow(QMainWindow):
         self._save_profile()
         self.dl_dialog = DownloadsDialog(self.cfg, self.net, self)
         self.dl_dialog.modelsChanged.connect(self._on_models_downloaded)
-        self.dl_dialog.modelsChanged.connect(self.assistant.refresh_voice_models)
-        self.dl_dialog.modelsChanged.connect(self.blender_assistant.refresh_voice_models)
+        self.dl_dialog.modelsChanged.connect(self.voice.refresh)
         self.dl_dialog.engineChanged.connect(
             lambda: self.statusBar().showMessage("Motor llama.cpp listo.", 4000))
         self.dl_dialog.show()
@@ -759,6 +766,7 @@ class MainWindow(QMainWindow):
         self.assistant.shutdown()
         self.blender_assistant.shutdown()
         self.hotkey.stop()
+        self.voice.shutdown()
         self._save_profile()
         event.accept()
 
@@ -891,8 +899,9 @@ def main() -> int:
 
     win = MainWindow()
     err = win.apply_hotkey()
+    win.voice.show_hotkey_state(err)
     if err:
-        win.assistant._set_voice_status(f"⚠ Atajo {win.hotkey_seq()}: {err}")
+        win.assistant._set_voice_status(f"⚠ Atajo {win.hotkey_seq()}: {err} (pestaña Voz)")
 
     def on_conn():
         c = server.nextPendingConnection()

@@ -578,7 +578,7 @@ def test_dos_pestanas_con_herramientas_y_prompt_propios(qapp, sandbox, tmp_path,
     w, cfg_path = _window(tmp_path, monkeypatch, {"blender": {"work_dirs": [str(sandbox)]}})
     try:
         names = [w.tabs.tabText(i) for i in range(w.tabs.count())]
-        assert names == ["Servidor", "Asistente de archivos", "Asistente de Blender", "Órdenes"]
+        assert names == ["Servidor", "Asistente de archivos", "Asistente de Blender", "Órdenes", "Voz"]
         files, blender = w.assistant, w.blender_assistant
         f_tools = {t["function"]["name"] for t in files.tools.schema()}
         blender.tools.blender = object()

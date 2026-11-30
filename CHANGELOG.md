@@ -2,7 +2,14 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
-### 1.19
+### 1.20
+- **Pestaña Voz** con toda la configuración de la voz en un sitio:
+  - estado de los programas (faster-whisper, piper-tts), del audio y de los modelos, con accesos a Descargas y a la carpeta de voces;
+  - transcripción: modelo de Whisper y **prueba de micrófono** (mantener pulsado; muestra lo que ha entendido);
+  - lectura: voz de Piper, cuándo leer y **«▶ Escuchar esta voz»**;
+  - el **atajo para hablar**, que se elige ahí mismo (sustituye al diálogo «⌨ Atajo…»), con aviso si la combinación está ocupada.
+- Los asistentes solo tienen lo de usar la voz: 🎤, el nivel, «Callar» y «⚙ Voz», que lleva a la pestaña. Antes cada asistente tenía sus propios desplegables de voz y podían quedar desacompasados.
+- Al salir de la pestaña Voz se cortan la prueba de micrófono y la de voz.
 - **Atajo global dentro de la app**, sin depender del escritorio: botón «⌨ Atajo…» en la fila de voz. La app se queda la combinación (`XGrabKey`, `nm_hotkey.py`) y el servidor X le avisa al pulsarla y al soltarla: mientras la mantienes, escucha; al soltarla, transcribe. Sin procesos por pulsación ni consultas al teclado.
   - Funciona con Bloq Mayús y Bloq Num activados, ignora las repeticiones del teclado y da igual qué tecla sueltes primero.
   - Si la combinación ya la usa otro programa o un atajo del escritorio, la app lo dice y no la guarda.

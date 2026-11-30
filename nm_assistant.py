@@ -12,19 +12,18 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QTextCursor
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QPlainTextEdit,
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QTextCursor
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QPlainTextEdit,
                                QRadioButton, QTabWidget, QDialog, QDialogButtonBox, QFileDialog, QGroupBox, QInputDialog,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox,
                                QProgressBar, QPushButton, QSplitter, QTableWidget,
                                QTableWidgetItem, QTextBrowser, QVBoxLayout,
-                               QKeySequenceEdit, QWidget)
+                               QWidget)
 
 from nm_common import (BLENDER_CONTEXT_PATH, ensure_context_file, load_user_context,
                        save_config)
-from nm_voice import (Recorder, audio_check, SentenceSplitter, Speaker, SttWorker, find_stt_models,
-                      find_tts_voices, voice_deps_missing)
+from nm_voice import (Recorder, audio_check, SentenceSplitter, Speaker, SttWorker, voice_deps_missing)
 import threading
 
 import nm_blender
@@ -759,55 +758,6 @@ class CodeDialog(QDialog):
         lay.addWidget(bb)
 
 
-class HotkeyDialog(QDialog):
-    """Elegir la combinación del atajo global de voz (se guarda en voice.hotkey)."""
-
-    def __init__(self, win, parent=None):
-        super().__init__(parent)
-        self.win = win
-        self.setWindowTitle("Atajo para hablar")
-        self.old = win.hotkey_seq()
-        win.hotkey.stop()                      # para poder pulsarla aquí sin que salte
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(
-            "Pulsa la combinación. Mientras la mantengas pulsada, la app escucha; al "
-            "soltarla, transcribe.\nFunciona en cualquier aplicación mientras Local AI "
-            "Manager esté abierto (X11)."))
-        self.edit = QKeySequenceEdit(QKeySequence(self.old))
-        if hasattr(self.edit, "setMaximumSequenceLength"):
-            self.edit.setMaximumSequenceLength(1)
-        lay.addWidget(self.edit)
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        lay.addWidget(self.status)
-        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        clear = btns.addButton("Sin atajo", QDialogButtonBox.ResetRole)
-        clear.clicked.connect(self.edit.clear)
-        btns.accepted.connect(self._save)
-        btns.rejected.connect(self.reject)
-        lay.addWidget(btns)
-
-    def _seq(self) -> str:
-        return self.edit.keySequence().toString(QKeySequence.PortableText)
-
-    def _save(self):
-        voice = self.win.cfg.setdefault("voice", {})
-        voice["hotkey"] = self._seq()
-        err = self.win.apply_hotkey()
-        if err:
-            self.status.setText(f"⚠ {err}")
-            self.status.setStyleSheet("color:#d73a49")
-            voice["hotkey"] = self.old
-            return
-        save_config(self.win.cfg)
-        self.accept()
-
-    def reject(self):
-        self.win.cfg.setdefault("voice", {})["hotkey"] = self.old
-        self.win.apply_hotkey()
-        super().reject()
-
-
 class AssistantTab(QWidget):
     blenderStatus = Signal(object)          # dict de ping o None
     def __init__(self, win, mode: str = "files"):
@@ -1316,39 +1266,25 @@ class AssistantTab(QWidget):
 
     # ================================================================ voz
     def _build_voice_row(self):
-        vcfg = self.cfg.setdefault("voice", {"speak": True, "stt": "", "tts": ""})
+        self.cfg.setdefault("voice", {"stt": "", "tts": ""})
         row = QHBoxLayout()
         self.talk_btn = QPushButton("🎤 Mantén para hablar")
         self.talk_btn.setToolTip("Mantén pulsado mientras hablas.\n"
-                                 "Atajo de teclado: «⌨ Atajo…» (mantenerlo pulsado para "
-                                 "hablar, con la app abierta)")
+                                 "El atajo de teclado, la voz y cuándo leer: pestaña Voz")
         self.talk_btn.pressed.connect(self.start_talk)
         self.talk_btn.released.connect(self.stop_talk)
         self.level_bar = QProgressBar(textVisible=False, maximum=100)
         self.level_bar.setFixedWidth(60)
         self.level_bar.setFixedHeight(10)
-        self.speak_combo = QComboBox(toolTip="Cuándo leer en voz alta las respuestas:\n"
-                                     "· Leer al hablar: solo si le has hablado por micrófono\n"
-                                     "· Leer siempre: también cuando escribes")
-        for k, v in SPEAK_MODES.items():
-            self.speak_combo.addItem(v, k)
-        self.speak_combo.setCurrentIndex(max(0, self.speak_combo.findData(speak_mode(vcfg))))
-        self.speak_combo.currentIndexChanged.connect(self._voice_cfg_changed)
-        self.stt_combo = QComboBox(toolTip="Modelo de transcripción")
-        self.tts_combo = QComboBox(toolTip="Voz")
-        self.stt_combo.currentIndexChanged.connect(self._voice_cfg_changed)
-        self.tts_combo.currentIndexChanged.connect(self._voice_cfg_changed)
-        self.hotkey_btn = QPushButton("⌨ Atajo…")
-        self.hotkey_btn.setToolTip("Combinación de teclas para hablar desde cualquier sitio: "
-                                   "mantenla pulsada mientras hablas")
-        self.hotkey_btn.clicked.connect(self._edit_hotkey)
         self.shut_btn = QPushButton("⏹ Callar")
         self.shut_btn.clicked.connect(self.stop_speaking)
         self.shut_btn.setEnabled(False)
+        self.voice_cfg_btn = QPushButton("⚙ Voz")
+        self.voice_cfg_btn.setToolTip("Configurar la voz (pestaña Voz)")
+        self.voice_cfg_btn.clicked.connect(lambda: self.win.tabs.setCurrentWidget(self.win.voice))
         self.voice_status = QLabel("")
         self.voice_status.setStyleSheet("color:#888")
-        for w in (self.talk_btn, self.hotkey_btn, self.level_bar, self.speak_combo,
-                  self.stt_combo, self.tts_combo, self.shut_btn):
+        for w in (self.talk_btn, self.level_bar, self.shut_btn, self.voice_cfg_btn):
             row.addWidget(w)
         row.addWidget(self.voice_status, 1)
 
@@ -1360,45 +1296,25 @@ class AssistantTab(QWidget):
         self.recorder.error.connect(self._voice_error)
         self.speaker = None
         self.stt_worker = None
-        self.refresh_voice_models()
+        self.refresh_voice_state()
         return row
 
-    def refresh_voice_models(self):
-        vcfg = self.cfg["voice"]
-        for combo, items, key in ((self.stt_combo, find_stt_models(self.cfg), "stt"),
-                                  (self.tts_combo, find_tts_voices(self.cfg), "tts")):
-            combo.blockSignals(True)
-            combo.clear()
-            for p in items:
-                label = p.name.removeprefix("whisper-") if key == "stt" else \
-                    p.stem.replace("es_ES-", "").replace("-medium", "")
-                combo.addItem(label, str(p))
-            if not items:
-                combo.addItem("—", None)
-            idx = combo.findData(vcfg.get(key))
-            combo.setCurrentIndex(max(0, idx))
-            combo.blockSignals(False)
+    def refresh_voice_state(self):
+        """¿Se puede hablar? (la configuración está en la pestaña Voz)."""
+        stt = self.cfg["voice"].get("stt") or ""
         missing = voice_deps_missing()
-        ok = not missing and self.stt_combo.currentData()
-        self.talk_btn.setEnabled(bool(ok))
+        self.talk_btn.setEnabled(not missing and bool(stt) and Path(stt).is_dir())
         if missing:
-            self.voice_status.setText("Falta: pip install " + " ".join(missing))
-        elif not self.stt_combo.currentData():
-            self.voice_status.setText("Descarga un modelo de voz en Servidor → Descargas")
-        else:
+            self.voice_status.setText("Falta el soporte de voz: mira la pestaña Voz")
+        elif not stt or not Path(stt).is_dir():
+            self.voice_status.setText("Elige un modelo de transcripción en la pestaña Voz")
+        elif self.voice_status.text().endswith("pestaña Voz"):
             self.voice_status.setText("")
-        self._voice_cfg_changed()
 
-    def _voice_cfg_changed(self, *_):
-        vcfg = self.cfg["voice"]
-        mode = self.speak_combo.currentData() or "voice"
-        vcfg.pop("speak", None)
-        vcfg.update(speak_mode=mode,
-                    stt=self.stt_combo.currentData() or "",
-                    tts=self.tts_combo.currentData() or "")
-        save_config(self.cfg)
+    def on_voice_changed(self):
         if self.speaker:
-            self.speaker.set_voice(vcfg["tts"])
+            self.speaker.set_voice(self.cfg["voice"].get("tts") or "")
+        self.refresh_voice_state()
 
     def _ensure_speaker(self):
         if self.speaker is None and self.cfg["voice"].get("tts") and audio_check()[0]:
@@ -1412,9 +1328,6 @@ class AssistantTab(QWidget):
         self.voice_status.setText(text)
         title = self.win.windowTitle().split(" · ")[0]
         self.win.setWindowTitle(f"{title} · {text}" if text else title)
-
-    def _edit_hotkey(self):
-        HotkeyDialog(self.win, self).exec()
 
     HOLD_POLL_MS = 30
 
