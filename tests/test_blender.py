@@ -59,6 +59,10 @@ class FakeBridge:
         if cmd == "armature":
             return {"ok": True, "result": {"armature": a["name"] or "RIG", "total_bones": 3,
                                            "matching": 3, "bones": []}}
+        if cmd in ("drivers", "weights", "actions"):
+            if getattr(self, "old_bridge", False):
+                return {"ok": False, "error": f"Orden desconocida: {cmd!r}"}
+            return {"ok": True, "result": {"cmd": cmd, "args": a}}
         if cmd == "run_script":
             if "BLOQUEA" in a["code"]:
                 return {"ok": True, "result": {"ok": False, "output": "", "blocked": ["os.system"],
@@ -691,3 +695,74 @@ def test_que_cuenta_como_pedir_permiso(qapp, text, ok):
     import nm_assistant
     q = text[text.rindex("¿"):] if "¿" in text else text
     assert bool(nm_assistant.AssistantTab._CONFIRM_Q.search(q)) is ok
+
+
+def test_drivers_pesos_y_acciones(sandbox, bridge):
+    import nm_assistant
+    fb, client = bridge
+    ft = FileTools([str(sandbox)])
+    ft.blender = client
+    names = {t["function"]["name"] for t in ft.schema()}
+    assert {"blender_drivers", "blender_weights", "blender_actions"} <= names
+    r = ft.call("blender_drivers", {"name": "*", "filter": "hand.L"})
+    assert r == {"cmd": "drivers", "args": {"name": "*", "filter": "hand.L"}}
+    r = ft.call("blender_weights", {"name": "Body", "vertex": 12})
+    assert r["args"] == {"name": "Body", "group": "", "selected": False, "vertex": 12}
+    assert "vertex" not in ft.call("blender_weights", {"selected": True})["args"]
+    assert "entero" in ft.call("blender_weights", {"vertex": "12"})["error"]
+    assert "entero" in ft.call("blender_weights", {"vertex": True})["error"]
+    assert ft.call("blender_actions", {"filter": "walk"})["args"] == {"name": "", "filter": "walk"}
+    # un argumento con un tipo que no es no llega al puente como tal
+    assert ft.call("blender_actions", {"name": 3})["args"]["name"] == ""
+    # puente antiguo (de antes de la 1.29): se pide actualizarlo, no un error raro
+    fb.old_bridge = True
+    err = ft.call("blender_drivers", {})["error"]
+    assert "Instalar en Blender" in err and "desconocida" not in err
+    # resúmenes del chat
+    s = nm_assistant.summarize
+    assert s("blender_drivers", {}, {"object": "RIG", "matching": 3, "total_drivers": 9,
+                                     "invalid": 1}) == "Blender: drivers de RIG (3 de 9, 1 rotos)"
+    assert "todos los objetos" in s("blender_drivers", {}, {"object": "*", "matching": 0,
+                                                             "total_drivers": 0, "invalid": 0})
+    assert s("blender_weights", {}, {"object": "Body", "problems": {
+        "without_deform_weight": {"count": 4}, "not_normalized": {"count": 0},
+        "over_4_influences": {"count": 2}}}) == "Blender: pesos de Body → 4 sin peso, 2 con más de 4"
+    assert s("blender_weights", {}, {"object": "Body", "problems": {}}).endswith("sin problemas")
+    assert s("blender_weights", {}, {"object": "Body", "vertex": 7}) == \
+        "Blender: pesos del vértice 7 de Body"
+    assert "grupo spine" in s("blender_weights", {}, {"object": "Body", "group": "spine",
+                                                       "vertices": 40})
+    assert s("blender_actions", {}, {"matching": 2, "total": 5}) == "Blender: 2 de 5 acciones"
+    assert "12 claves" in s("blender_actions", {}, {"name": "walk", "channels": 3,
+                                                    "keyframes": 12, "channel_list": []})
+    p = nm_assistant.system_prompt(["/tmp"], blender=True)
+    assert "blender_drivers" in p and "blender_weights" in p and "blender_actions" in p
+
+
+def test_consultar_drivers_de_un_blend_en_segundo_plano(sandbox, bridge, tmp_path):
+    _fb, client = bridge
+    log = tmp_path / "args.txt"
+    fake = tmp_path / "blender"
+    fake.write_text(f"""#!/bin/sh
+echo "$@" > {log}
+case "$*" in
+  *viejo.blend*) echo 'NMJSON:{{"ok": false, "error": "Consulta no válida. Opciones: ping"}}' ; exit 1 ;;
+  *) echo 'NMJSON:{{"ok": true, "result": {{"total_drivers": 4}}}}' ;;
+esac
+""")
+    fake.chmod(0o755)
+    ft = FileTools([str(sandbox)])
+    ft.blender, ft.blender_cmd = client, [str(fake)]
+    for n in ("rig.blend", "viejo.blend"):
+        (sandbox / n).write_bytes(b"BLENDER")
+    for query, args in (("drivers", {"name": "*", "filter": "hand"}),
+                        ("weights", {"name": "Body"}), ("actions", {"name": "", "filter": "walk"})):
+        r = ft.call("blender_inspect_file", {"path": str(sandbox / "rig.blend"), "query": query,
+                                             "name": args["name"], "filter": args.get("filter", "x")})
+        assert r["total_drivers"] == 4
+        assert log.read_text().split()[4] == query
+        assert json.loads(log.read_text().split(" ", 5)[5]) == args
+    assert "Instalar en Blender" in ft.call("blender_inspect_file", {
+        "path": str(sandbox / "viejo.blend"), "query": "weights"})["error"]
+    assert "actions" in ft.call("blender_inspect_file", {"path": str(sandbox / "rig.blend"),
+                                                         "query": "nada"})["error"]

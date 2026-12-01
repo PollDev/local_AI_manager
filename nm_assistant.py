@@ -173,7 +173,10 @@ descargar su proyector («＋ Visión» en Descargas) y arrancar el servidor con
 BLENDER_RULE = """
 14. BLENDER: el usuario tiene Blender abierto con un puente. Para mirar la escena \
 usa blender_status, blender_scene, blender_armature, blender_mesh y blender_file_info (no hace \
-falta permiso); para un .blend que no está abierto, blender_inspect_file. Si no estás seguro \
+falta permiso); para drivers, blender_drivers (filter con el nombre de un hueso encuentra lo que \
+lo mueve y lo que lo lee); para pesos y problemas de skinning, blender_weights; para acciones \
+(rango, huesos, quién las usa), blender_actions; para un .blend que no está abierto, \
+blender_inspect_file. Si no estás seguro \
 del nombre de una propiedad, enum u operador de bpy, consúltalo con blender_api antes de \
 escribir el script (es la API exacta de su versión); para mathutils, bmesh, ejemplos de \
 código o cómo funciona algo de Blender, blender_docs (busca en inglés). \
@@ -204,7 +207,8 @@ mod.object = rig
 vg = mesh.vertex_groups.get(bone_name) or mesh.vertex_groups.new(name=bone_name)
 vg.add([indice_del_vertice], 1.0, 'REPLACE')
 (un grupo de vértices por hueso deformante, con el mismo nombre que el hueso). Después \
-comprueba con blender_mesh que existen los grupos y el modificador Armature. Para terminar un \
+comprueba con blender_mesh que existen los grupos y el modificador Armature, y con \
+blender_weights que no quedan vértices sin peso. Para terminar un \
 script antes de tiempo puedes usar exit().
 {after}"""
 
@@ -440,6 +444,30 @@ def summarize(name: str, args: dict, res: dict) -> str:
                     f"{res.get('total_bones')} huesos)")
         if name == "blender_mesh":
             return f"Blender: malla {res.get('object')} ({res.get('vertices')} vértices)"
+        if name == "blender_drivers":
+            obj = "todos los objetos" if res.get("object") == "*" else res.get("object")
+            bad = f", {res['invalid']} rotos" if res.get("invalid") else ""
+            return (f"Blender: drivers de {obj} ({res.get('matching')} de "
+                    f"{res.get('total_drivers')}{bad})")
+        if name == "blender_weights":
+            if "vertex" in res:
+                return f"Blender: pesos del vértice {res['vertex']} de {res.get('object')}"
+            if "group" in res:
+                return (f"Blender: grupo {res['group']} de {res.get('object')} "
+                        f"({res.get('vertices', 0)} vértices)")
+            pr = res.get("problems", {})
+            issues = [f"{pr[k]['count']} {txt}" for k, txt in
+                      (("without_deform_weight", "sin peso"), ("not_normalized", "sin normalizar"),
+                       ("over_4_influences", "con más de 4"))
+                      if pr.get(k, {}).get("count")]
+            sel = f" (selección: {res['selected_vertices']})" if "selected_vertices" in res else ""
+            return (f"Blender: pesos de {res.get('object')}{sel} → "
+                    + (", ".join(issues) if issues else "sin problemas"))
+        if name == "blender_actions":
+            if "channel_list" in res:
+                return (f"Blender: acción {res.get('name')} ({res.get('channels')} canales, "
+                        f"{res.get('keyframes')} claves)")
+            return f"Blender: {res.get('matching')} de {res.get('total')} acciones"
         if name == "blender_operators":
             return f"Blender: {res.get('total', 0)} operadores de tus addons"
         if name == "blender_api":

@@ -2,6 +2,15 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.29
+- **Consultas nuevas en el asistente de Blender** (libres, sin aprobación, código fijo del puente):
+  - `blender_drivers`: los drivers de un objeto, de sus datos y de sus shape keys (o de todos los objetos con `name="*"`): qué propiedad y qué hueso mueven, tipo, expresión, variables con su destino (objeto, hueso, canal y espacio, o ruta de la propiedad), drivers rotos o silenciados, modificadores y la curva de mapeo si no es la de por defecto. `filter` busca también en las variables, así que «hand.L» encuentra lo que mueve ese hueso y los drivers que lo leen.
+  - `blender_weights`: los pesos de una malla. Sin opciones, un resumen por grupo (vértices, mínimo, máximo y media) y los problemas típicos del skinning: vértices sin peso de deformación, sin normalizar, con más de 4 influencias, grupos vacíos, grupos sin hueso deformante y huesos deformantes sin grupo (según el modificador Armature). También un vértice (`vertex`), un grupo (`group`, con su caja y los vértices con más peso) o los vértices seleccionados (`selected`, también en modo edición).
+  - `blender_actions`: las acciones del archivo con su rango, canales, claves, huesos animados, slots, propiedades propias y quién las usa (acción activa, tiras de NLA y constraints Action). Con `name`, los canales de una acción (ruta, claves, rango de fotogramas y de valores). Lee las acciones por capas de Blender 4.4+ y las antiguas de 4.2/4.3.
+  - Las tres valen también en `blender_inspect_file`, para un `.blend` sin abrirlo.
+  - El prompt del asistente de Blender las menciona, y la receta de skinning pide comprobar con `blender_weights` que no quedan vértices sin peso.
+- **Puente 2.1** (extensión 1.1.0): hay que actualizarlo. Con Blender cerrado, **Instalar en Blender** en el asistente de Blender. Con el puente anterior, las consultas nuevas dicen que hay que actualizarlo en vez de dar un error raro.
+
 ### 1.28.1
 - **El desinstalador pregunta por los paquetes de sistema**, uno a uno y por defecto que no: `libxcb-cursor0`, `wmctrl`, `playerctl`, `xdotool`, `bubblewrap`, `python3-venv` y el `python3.X-venv` del Python del sistema, si están instalados.
   - De cada uno dice para qué lo usa la app y si lo instaló el instalador de Local AI Manager o ya lo tenías; avisa de que otros programas pueden usarlo.

@@ -47,6 +47,10 @@ AUTO_BUDGET = 30               # scripts autónomos por mensaje del usuario
 AUTO_TIMEOUT = 60              # segundos por script autónomo
 APPROVED_TIMEOUT = 300         # segundos por script aprobado
 MAX_VISION_BATCH = 300          # imágenes por llamada a las herramientas de visión
+INSPECT_TOOL_QUERIES = ("file", "scene", "armature", "mesh", "drivers", "weights", "actions")
+OLD_BRIDGE = ("El puente de Blender instalado es de una versión anterior y no conoce esta "
+              "consulta. Dile al usuario que cierre Blender y pulse «Instalar en Blender» en el "
+              "asistente de Blender para actualizarlo.")
 MAX_DOUBTFUL = 30
 TEMPLATE_FIELDS = {"title", "artist", "album", "albumartist", "track", "disc", "year",
                    "genre", "author", "subject", "created", "pages", "name"}
@@ -1084,6 +1088,8 @@ class FileTools:
         try:
             return self.blender.call(cmd, **args)
         except nm_blender.BlenderError as e:
+            if "Orden desconocida" in str(e):
+                raise ToolError(OLD_BRIDGE) from None
             raise ToolError(str(e)) from None
 
     def blender_status(self):
@@ -1097,6 +1103,24 @@ class FileTools:
 
     def blender_mesh(self, name: str = ""):
         return self._bl("mesh", name=name or "")
+
+    def blender_drivers(self, name: str = "", filter: str = ""):
+        return self._bl("drivers", name=name if isinstance(name, str) else "",
+                        filter=filter if isinstance(filter, str) else "")
+
+    def blender_weights(self, name: str = "", vertex: int | None = None, group: str = "",
+                        selected: bool = False):
+        if vertex is not None and (isinstance(vertex, bool) or not isinstance(vertex, int)):
+            raise ToolError("vertex debe ser el índice (número entero) de un vértice.")
+        args = {"name": name if isinstance(name, str) else "",
+                "group": group if isinstance(group, str) else "", "selected": bool(selected)}
+        if vertex is not None:
+            args["vertex"] = vertex
+        return self._bl("weights", **args)
+
+    def blender_actions(self, name: str = "", filter: str = ""):
+        return self._bl("actions", name=name if isinstance(name, str) else "",
+                        filter=filter if isinstance(filter, str) else "")
 
     def blender_operators(self, filter: str = ""):
         return self._bl("operators", filter=filter or "")
@@ -1132,12 +1156,13 @@ class FileTools:
         p = self.resolve(path)
         if p.suffix.lower() != ".blend" or not p.is_file():
             raise ToolError("Solo se pueden consultar archivos .blend.")
-        if query not in ("file", "scene", "armature", "mesh"):
-            raise ToolError("query debe ser file, scene, armature o mesh.")
+        if query not in INSPECT_TOOL_QUERIES:
+            raise ToolError("query debe ser " + ", ".join(INSPECT_TOOL_QUERIES[:-1])
+                            + f" o {INSPECT_TOOL_QUERIES[-1]}.")
         args = {}
-        if query in ("armature", "mesh"):
+        if query in ("armature", "mesh", "drivers", "weights", "actions"):
             args["name"] = name or ""
-        if query == "armature" and filter:
+        if query in ("armature", "drivers", "actions") and filter:
             args["filter"] = filter
         if query == "scene" and name:
             args["type"] = name
@@ -1148,6 +1173,8 @@ class FileTools:
                 self.blender_cmd, str(p), query, args,
                 sandbox_ro=self.sandbox.get("ro_dirs", []) if self.sandbox is not None else None)
         except nm_blender.BlenderError as e:
+            if "Consulta no válida" in str(e) and query in ("drivers", "weights", "actions"):
+                raise ToolError(OLD_BRIDGE) from None
             raise ToolError(str(e)) from None
         return {"path": str(p), **res} if isinstance(res, dict) else {"path": str(p), "result": res}
 
@@ -1551,6 +1578,8 @@ TOOL_FUNCS = {
     "propose_sort_images_by_content": "propose_sort_images_by_content",
     "blender_status": "blender_status", "blender_scene": "blender_scene",
     "blender_armature": "blender_armature", "blender_mesh": "blender_mesh",
+    "blender_drivers": "blender_drivers", "blender_weights": "blender_weights",
+    "blender_actions": "blender_actions",
     "blender_operators": "blender_operators", "blender_open": "blender_open",
     "blender_look": "blender_look", "blender_propose_script": "blender_propose_script",
     "blender_api": "blender_api", "blender_file_info": "blender_file_info",
@@ -1743,6 +1772,25 @@ TOOLS_SCHEMA = [
     _fn("blender_mesh", "Inspect a mesh object (default: active): counts, vertex groups, "
         "modifiers (and their armature/object), shape keys, materials, UV maps.",
         {"name": S}, []),
+    _fn("blender_drivers", "Inspect drivers of an object (default: active), its data and its "
+        "shape keys: driven path and bone, type, expression, variables with their targets "
+        "(object, bone, transform channel and space, or property path), invalid/muted "
+        "drivers, F-curve modifiers. name='*' scans every object. filter matches the path, "
+        "bone, expression AND the variables' targets, so filter='hand.L' finds what drives "
+        "that bone and the drivers that read it.", {"name": S, "filter": S}, []),
+    _fn("blender_weights", "Inspect vertex weights of a mesh (default: active). With no "
+        "options: weight stats per vertex group and rigging problems (vertices without "
+        "deform weight, not normalized, more than 4 influences, empty groups, groups with no "
+        "deform bone and deform bones with no group, using the Armature modifier). vertex = "
+        "index of one vertex (its groups and weights); group = one vertex group (stats, "
+        "bounds, heaviest vertices); selected=true = only the selected vertices.",
+        {"name": S, "vertex": {"type": "integer"}, "group": S,
+         "selected": {"type": "boolean"}}, []),
+    _fn("blender_actions", "List the actions of the open file: frame range, channels, "
+        "keyframes, animated bones, slots, custom properties and who uses them (active "
+        "action, NLA strips, Action constraints). filter = substring of action names. With "
+        "name: one action with its channels (path, keyframes, frame and value range); then "
+        "filter = substring of channel paths.", {"name": S, "filter": S}, []),
     _fn("blender_operators", "List operators registered by the user's own addons (idname, "
         "label, description, properties). Prefer running these over writing new code.",
         {"filter": S}, []),
@@ -1765,8 +1813,8 @@ TOOLS_SCHEMA = [
         "missing external files, linked libraries, orphan data.", {}, []),
     _fn("blender_inspect_file", "Inspect a .blend file WITHOUT opening it in the user's "
         "Blender (runs a background Blender, read-only; a few seconds per file). query: file "
-        "(summary), scene (name = optional object type), armature (name, filter) or mesh "
-        "(name).", {"path": S, "query": S, "name": S, "filter": S}, ["path"]),
+        "(summary), scene (name = optional object type), armature (name, filter), mesh "
+        "(name), drivers (name, filter), weights (name) or actions (name, filter).", {"path": S, "query": S, "name": S, "filter": S}, ["path"]),
     _fn("blender_open", "Open a NEW Blender window, optionally with a .blend file inside the "
         "allowed folders. Never replaces an already open Blender.", {"path": S}, []),
     _fn("blender_look", "Take a screenshot in Blender and describe it with the vision model. "

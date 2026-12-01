@@ -435,3 +435,186 @@ print(len(cube.vertex_groups), "grupos")
     after = [v.co.copy() for v in cube.evaluated_get(dg).data.vertices]
     moved = [i for i in range(8) if (after[i] - before[i]).length > 0.5]
     assert moved == [0]
+
+
+def _rig_con_drivers(rig):
+    """rig de la fixture + un control sin deformar y drivers de varios tipos."""
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = rig.data.edit_bones
+    c = eb.new("ctrl")
+    c.head, c.tail, c.use_deform = (1, 0, 0), (1, 0, 1), False
+    bpy.ops.object.mode_set(mode="OBJECT")
+    rig["giro"] = 0.0
+    fc = rig.pose.bones["chest"].driver_add("rotation_euler", 0)
+    v = fc.driver.variables.new()
+    v.type = "TRANSFORMS"
+    v.targets[0].id, v.targets[0].bone_target = rig, "ctrl"
+    v.targets[0].transform_type, v.targets[0].transform_space = "LOC_Z", "LOCAL_SPACE"
+    fc.driver.expression = "var * 2"
+    fc.keyframe_points[1].co = (1.0, 3.0)                     # curva de mapeo propia
+    fc = rig.pose.bones["spine"].driver_add("scale", 1)
+    fc.driver.type = "AVERAGE"
+    v = fc.driver.variables.new()
+    v.type = "SINGLE_PROP"
+    v.targets[0].id, v.targets[0].data_path = rig, '["giro"]'
+    fc = rig.pose.bones["spine"].driver_add("location", 2)
+    v = fc.driver.variables.new()
+    v.type = "ROTATION_DIFF"
+    for t, b in zip(v.targets, ("spine", "ctrl")):
+        t.id, t.bone_target = rig, b
+    fc.driver.expression = "no_existe(var)"                   # expresión rota
+    return rig
+
+
+def test_drivers(bridge, rig):
+    bb, client = bridge
+    _rig_con_drivers(rig)
+    bpy.ops.mesh.primitive_cube_add()
+    cube = bpy.context.active_object
+    cube.shape_key_add(name="Basis")
+    sk = cube.shape_key_add(name="Sonrisa")
+    fc = sk.driver_add("value")
+    v = fc.driver.variables.new()
+    v.targets[0].id, v.targets[0].data_path = rig, 'pose.bones["ctrl"].location[2]'
+    fc.driver.expression = "var"
+    bpy.context.view_layer.update()
+    res = run(bb, lambda: client.call("drivers", name="RIG"))
+    assert res["total_drivers"] == 3 and res["matching"] == 3 and res["invalid"] == 1
+    by_path = {(d["path"], d["index"]): d for d in res["drivers"]}
+    d = by_path[('pose.bones["chest"].rotation_euler', 0)]
+    assert d["bone"] == "chest" and d["expression"] == "var * 2" and d["owner"] == "object"
+    assert d["variables"] == [{"name": "var", "type": "TRANSFORMS", "targets": [
+        {"id": "RIG", "bone": "ctrl", "transform": "LOC_Z", "space": "LOCAL_SPACE"}]}]
+    assert d["curve"] == {"keyframes": 2, "points": [[0.0, 0.0], [1.0, 3.0]]}
+    d = by_path[('pose.bones["spine"].scale', 1)]
+    assert d["type"] == "AVERAGE" and "expression" not in d and "curve" not in d
+    assert d["variables"][0]["targets"] == [{"id": "RIG", "path": '["giro"]'}]
+    d = by_path[('pose.bones["spine"].location', 2)]
+    assert d["invalid"] and [t["bone"] for t in d["variables"][0]["targets"]] == ["spine", "ctrl"]
+    # filter encuentra lo que lee un hueso (en las variables) y lo que lo mueve (la ruta)
+    res = run(bb, lambda: client.call("drivers", name="*", filter="ctrl"))
+    assert res["object"] == "*" and res["total_drivers"] == 4 and res["matching"] == 3
+    sonrisa = next(d for d in res["drivers"] if d["owner"] == "shape_keys")
+    assert sonrisa["object"] == "Cube" and sonrisa["path"] == 'key_blocks["Sonrisa"].value'
+    assert run(bb, lambda: client.call("drivers", name="RIG", filter="spine"))["matching"] == 2
+    assert run(bb, lambda: client.call("drivers", name="Cube"))["total_drivers"] == 1
+    with pytest.raises(nm_blender.BlenderError, match="No existe"):
+        run(bb, lambda: client.call("drivers", name="NADA"))
+
+
+def _cubo_con_pesos(rig):
+    bpy.ops.mesh.primitive_cube_add()
+    cube = bpy.context.active_object
+    cube.modifiers.new("Armature", "ARMATURE").object = rig
+    vg = {n: cube.vertex_groups.new(name=n) for n in ("spine", "extra", "vacio")}
+    vg["spine"].add([0, 1, 2], 1.0, "REPLACE")
+    vg["spine"].add([3], 0.5, "REPLACE")
+    vg["extra"].add([3], 0.2, "REPLACE")
+    for i in range(5):                                         # vértice 4: 5 influencias
+        g = cube.vertex_groups.new(name=f"b{i}")
+        g.add([4], 0.2, "REPLACE")
+    return cube
+
+
+def test_pesos(bridge, rig):
+    bb, client = bridge
+    bpy.ops.object.mode_set(mode="EDIT")
+    for i in range(5):
+        b = rig.data.edit_bones.new(f"b{i}")
+        b.head, b.tail = (i, 1, 0), (i, 1, 1)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    cube = _cubo_con_pesos(rig)
+    res = run(bb, lambda: client.call("weights", name=cube.name))
+    assert res["vertices"] == 8 and res["armature_modifier"] and res["vertex_groups_total"] == 8
+    groups = {g["name"]: g for g in res["groups"]}
+    assert groups["spine"] == {"name": "spine", "vertices": 4, "min": 0.5, "max": 1.0, "avg": 0.875}
+    assert groups["extra"]["deform_bone"] is False and groups["vacio"]["vertices"] == 0
+    pr = res["problems"]
+    assert pr["without_deform_weight"] == {"count": 3, "sample": [5, 6, 7]}
+    assert pr["not_normalized"]["sample"] == [3]
+    assert pr["over_4_influences"] == {"count": 1, "sample": [4]} and pr["max_influences"] == 5
+    assert pr["empty_groups"] == ["vacio"]
+    assert pr["groups_without_deform_bone"] == ["extra", "vacio"]
+    assert pr["deform_bones_without_group"] == ["chest"]
+    v = run(bb, lambda: client.call("weights", name=cube.name, vertex=3))
+    assert v["groups"] == [{"group": "spine", "weight": 0.5},
+                           {"group": "extra", "weight": 0.2, "deform": False}]
+    assert v["total_deform"] == 0.5
+    g = run(bb, lambda: client.call("weights", name=cube.name, group="spine"))
+    assert g["vertices"] == 4 and g["deform_bone"] and g["sample"][0] == {"vertex": 0, "weight": 1.0}
+    assert g["bounds"]["min"][0] == g["bounds"]["max"][0] == -1.0
+    with pytest.raises(nm_blender.BlenderError, match="Parecidos: spine"):
+        run(bb, lambda: client.call("weights", name=cube.name, group="spin"))
+    with pytest.raises(nm_blender.BlenderError, match="entre 0 y 7"):
+        run(bb, lambda: client.call("weights", name=cube.name, vertex=99))
+    with pytest.raises(nm_blender.BlenderError, match="no MESH"):
+        run(bb, lambda: client.call("weights", name="RIG"))
+    # selección en modo edición: se lee del bmesh, sin salir del modo
+    bpy.context.view_layer.objects.active = cube
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="DESELECT")
+    bpy.ops.object.mode_set(mode="OBJECT")
+    cube.data.vertices[3].select = cube.data.vertices[4].select = True
+    bpy.ops.object.mode_set(mode="EDIT")
+    s = run(bb, lambda: client.call("weights", name=cube.name, selected=True))
+    assert s["selected_vertices"] == 2 and [d["vertex"] for d in s["selected"]] == [3, 4]
+    assert {g["name"] for g in s["groups"]} == {"spine", "extra", "b0", "b1", "b2", "b3", "b4"}
+    assert s["problems"]["over_4_influences"]["count"] == 1
+    bpy.ops.object.mode_set(mode="OBJECT")
+    # sin modificador Armature, todos los grupos cuentan como deformantes
+    cube.modifiers.clear()
+    res = run(bb, lambda: client.call("weights", name=cube.name))
+    assert not res["armature_modifier"] and "groups_without_deform_bone" not in res["problems"]
+    assert res["problems"]["not_normalized"]["sample"] == [3]       # 0,5 + 0,2 de «extra»
+
+
+def test_acciones(bridge, rig):
+    bb, client = bridge
+    pb = rig.pose.bones["chest"]
+    for f, x in ((1, 0.0), (24, 1.0)):
+        pb.location.x = x
+        pb.keyframe_insert("location", index=0, frame=f)
+    walk = rig.animation_data.action
+    walk.name = "walk"
+    walk["meta"] = {"prop": "abrir", "min": 0.0}
+    pose = bpy.data.actions.new("mano_abierta")
+    pose.use_fake_user = True
+    slot = pose.slots.new("OBJECT", "RIG")
+    bag = pose.layers.new("L").strips.new(type="KEYFRAME").channelbag(slot, ensure=True)
+    fc = bag.fcurves.new('pose.bones["spine"].rotation_euler', index=1)
+    fc.keyframe_points.insert(0, 0.0)
+    fc.keyframe_points.insert(10, 1.5)
+    pb.constraints.new("ACTION").action = pose
+    tr = rig.animation_data.nla_tracks.new()
+    tr.strips.new("tira", 30, walk).mute = True
+    res = run(bb, lambda: client.call("actions"))
+    assert res["total"] == res["matching"] == 2
+    a = {d["name"]: d for d in res["actions"]}
+    w = a["walk"]
+    assert w["frames"] == [1.0, 24.0] and w["channels"] == 1 and w["keyframes"] == 2
+    assert w["bones"] == ["chest"] and w["custom_props"] == {"meta": {"prop": "abrir", "min": 0.0}}
+    assert {"active": "RIG", "slot": w["slots"][0]} in w["used_by"]
+    assert {"nla": "RIG", "track": tr.name, "strip": "tira", "muted": True} in w["used_by"]
+    m = a["mano_abierta"]
+    assert m["fake_user"] and m["bones"] == ["spine"] and m["frames"] == [0.0, 10.0]
+    assert m["used_by"] == [{"constraint": "RIG:chest", "name": "Action"}]
+    assert run(bb, lambda: client.call("actions", filter="MANO"))["matching"] == 1
+    d = run(bb, lambda: client.call("actions", name="mano_abierta"))
+    assert d["channel_list"] == [{"path": 'pose.bones["spine"].rotation_euler', "index": 1,
+                                  "keyframes": 2, "range": [0.0, 10.0], "values": [0.0, 1.5]}]
+    assert "bones" not in d and d["matching_channels"] == 1
+    assert run(bb, lambda: client.call("actions", name="walk", filter="rotation"))[
+        "matching_channels"] == 0
+    with pytest.raises(nm_blender.BlenderError, match="Parecidas: mano_abierta"):
+        run(bb, lambda: client.call("actions", name="mano"))
+
+
+def test_consultas_nuevas_desde_la_terminal(bridge, rig, capsys):
+    bb, _client = bridge
+    _rig_con_drivers(rig)
+    for query in ("drivers", "actions"):
+        assert bb._cli([query, json.dumps({"name": "RIG"} if query == "drivers" else {})]) == 0
+    out = [json.loads(line[7:]) for line in capsys.readouterr().out.splitlines()
+           if line.startswith("NMJSON:")]
+    assert out[0]["result"]["total_drivers"] == 3 and out[1]["ok"]
+    assert set(nm_blender.INSPECT_QUERIES) <= set(bb.READ_ONLY)

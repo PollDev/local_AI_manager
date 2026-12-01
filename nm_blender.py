@@ -155,7 +155,7 @@ EXT_MODULE = "bl_ext.user_default." + ADDON_NAME
 BL_INFO = """bl_info = {
     "name": "Local AI Bridge",
     "author": "Poll",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 2, 0),
     "location": "Vista 3D > Barra lateral > Local AI",
     "description": "Conecta Blender con el asistente de Local AI Manager",
@@ -307,7 +307,7 @@ def install_bridge(cmd: list[str], info: dict, target: dict) -> str:
     return "\n".join(lines)
 
 
-INSPECT_QUERIES = ("file", "scene", "armature", "mesh", "api")
+INSPECT_QUERIES = ("file", "scene", "armature", "mesh", "api", "drivers", "weights", "actions")
 
 
 def inspect_blend(cmd: list[str], blend: str, query: str, args: dict | None = None,

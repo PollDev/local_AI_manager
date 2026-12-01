@@ -43,7 +43,7 @@ CONFIG = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
           / "local-ai-manager" / "blender_bridge.json")
 # Blender en flatpak tiene otro XDG_CONFIG_HOME: se mira también ~/.config
 CONFIG_FALLBACK = Path.home() / ".config" / "local-ai-manager" / "blender_bridge.json"
-BRIDGE_VERSION = "2.0"
+BRIDGE_VERSION = "2.1"
 MAX_REQUEST = 4 * 1024 * 1024
 JOB_TIMEOUT = 600
 MAX_OUTPUT = 8000
@@ -388,6 +388,365 @@ def cmd_mesh(name: str = ""):
            "uv_layers": [u.name for u in me.uv_layers]}
     if me.shape_keys:
         res["shape_keys"] = [k.name for k in me.shape_keys.key_blocks][:MAX_ITEMS]
+    return res
+
+
+# ---- drivers, pesos y acciones ----
+MAX_DRIVERS = 150
+MAX_CHANNELS = 300
+_BONE_PATH = re.compile(r'bones\["((?:[^"\\]|\\.)*)"\]')
+
+
+def _path_bone(path: str) -> str:
+    """Nombre del hueso de un data_path como pose.bones["mano.L"].rotation_euler."""
+    m = _BONE_PATH.search(path or "")
+    return m.group(1).replace('\\"', '"').replace("\\\\", "\\") if m else ""
+
+
+def _anim_owners(ob):
+    """(etiqueta, ID) con animation_data de un objeto: él, sus datos y sus shape keys."""
+    yield "object", ob
+    data = ob.data
+    if data is not None and hasattr(data, "animation_data"):
+        yield "data", data
+        keys = getattr(data, "shape_keys", None)
+        if keys is not None:
+            yield "shape_keys", keys
+
+
+def _driver_var(v) -> dict:
+    d = {"name": v.name, "type": v.type}
+    if not v.is_name_valid:
+        d["invalid_name"] = True
+    targets = []
+    for t in list(v.targets)[:2 if v.type in ("ROTATION_DIFF", "LOC_DIFF") else 1]:
+        td = {}
+        if v.type == "CONTEXT_PROP":
+            td["context"] = t.context_property
+        elif t.id is not None:
+            td["id"] = t.id.name
+        else:
+            td["id"] = None
+        if v.type in ("SINGLE_PROP", "CONTEXT_PROP"):
+            td["path"] = t.data_path
+        else:
+            if t.bone_target:
+                td["bone"] = t.bone_target
+            if v.type == "TRANSFORMS":
+                td["transform"] = t.transform_type
+                td["space"] = t.transform_space
+                if t.transform_type.startswith("ROT") and t.rotation_mode != "AUTO":
+                    td["rotation_mode"] = t.rotation_mode
+            elif v.type == "LOC_DIFF":
+                td["space"] = t.transform_space
+        targets.append(td)
+    d["targets"] = targets
+    return d
+
+
+def _driver(owner: str, fc) -> dict:
+    drv = fc.driver
+    d = {"owner": owner, "path": fc.data_path, "index": fc.array_index}
+    bone = _path_bone(fc.data_path)
+    if bone:
+        d["bone"] = bone
+    d["type"] = drv.type
+    if drv.type == "SCRIPTED":
+        d["expression"] = drv.expression
+        if drv.use_self:
+            d["use_self"] = True
+    d["variables"] = [_driver_var(v) for v in drv.variables]
+    if not drv.is_valid or not fc.is_valid or any(not v.is_name_valid for v in drv.variables):
+        d["invalid"] = True
+    if fc.mute:
+        d["muted"] = True
+    if fc.modifiers:
+        d["modifiers"] = [m.type for m in fc.modifiers]
+    pts = [(round(k.co[0], 4), round(k.co[1], 4)) for k in fc.keyframe_points]
+    if pts and pts != [(0.0, 0.0), (1.0, 1.0)]:        # (0,0)-(1,1) es la curva por defecto
+        d["curve"] = {"keyframes": len(pts), "points": [list(p) for p in pts[:8]]}
+    return d
+
+
+def _driver_text(d: dict) -> str:
+    """Texto en el que busca filter: ruta, hueso, expresión y destinos de las variables."""
+    parts = [d["path"], d.get("bone", ""), d.get("expression", "")]
+    for v in d["variables"]:
+        parts.append(v["name"])
+        for t in v["targets"]:
+            parts += [str(t.get("id") or ""), t.get("bone", ""), t.get("path", "")]
+    return " ".join(parts).lower()
+
+
+def cmd_drivers(name: str = "", filter: str = ""):
+    """Drivers de un objeto (él, sus datos y sus shape keys); name='*' para todos los objetos.
+    filter busca en la ruta, el hueso, la expresión y los destinos de las variables, así que
+    sirve tanto para «qué mueve este hueso» como para «qué drivers usan este hueso»."""
+    obs = list(bpy.data.objects) if name == "*" else [_object(name)]
+    flt = (filter or "").lower()
+    found = []
+    total = 0
+    for ob in obs:
+        for owner, idb in _anim_owners(ob):
+            ad = idb.animation_data
+            if ad is None:
+                continue
+            for fc in ad.drivers:
+                total += 1
+                d = _driver(owner, fc)
+                if flt and flt not in _driver_text(d):
+                    continue
+                if name == "*":
+                    d = {"object": ob.name, **d}
+                found.append(d)
+    res = {"object": "*" if name == "*" else obs[0].name, "total_drivers": total,
+           "matching": len(found), "invalid": sum(1 for d in found if d.get("invalid")),
+           "drivers": found[:MAX_DRIVERS]}
+    if len(found) > MAX_DRIVERS:
+        res["note"] = f"Solo {MAX_DRIVERS} de {len(found)} drivers; usa filter."
+    return res
+
+
+def _deform_bones(ob) -> set | None:
+    """Huesos deformantes de los armatures de los modificadores Armature (None si no hay)."""
+    names = None
+    for m in ob.modifiers:
+        if m.type == "ARMATURE" and m.object is not None and m.object.type == "ARMATURE":
+            names = names or set()
+            names |= {b.name for b in m.object.data.bones if b.use_deform}
+    return names
+
+
+def _stats(ws: list) -> dict:
+    if not ws:
+        return {"vertices": 0}
+    return {"vertices": len(ws), "min": round(min(ws), 4), "max": round(max(ws), 4),
+            "avg": round(sum(ws) / len(ws), 4)}
+
+
+def cmd_weights(name: str = "", vertex: int | None = None, group: str = "",
+                selected: bool = False):
+    """Pesos de una malla: resumen y problemas típicos (sin peso, sin normalizar, más de 4
+    influencias, grupos sin hueso), un vértice, un grupo o los vértices seleccionados."""
+    ob = _object(name, "MESH")
+    if ob.mode == "EDIT":
+        ob.update_from_editmode()       # en modo edición los pesos y la selección van en el bmesh
+    me = ob.data
+    names = {g.index: g.name for g in ob.vertex_groups}
+    deform = _deform_bones(ob)
+
+    def is_deform(gi):
+        return deform is None or names.get(gi) in deform
+
+    def vertex_info(v) -> dict:
+        gs = sorted(({"group": names.get(g.group, f"#{g.group}"), "weight": round(g.weight, 4),
+                      **({} if is_deform(g.group) else {"deform": False})}
+                     for g in v.groups), key=lambda d: -d["weight"])
+        return {"vertex": v.index, "co": _r(v.co), "groups": gs,
+                "total_deform": round(sum(g.weight for g in v.groups if is_deform(g.group)), 4)}
+
+    if vertex is not None:
+        if not isinstance(vertex, int) or not 0 <= vertex < len(me.vertices):
+            raise BridgeError(f"vertex debe estar entre 0 y {len(me.vertices) - 1}.")
+        return {"object": ob.name, **vertex_info(me.vertices[vertex])}
+
+    if group:
+        vg = ob.vertex_groups.get(group)
+        if vg is None:
+            close = [n for n in names.values() if group.lower() in n.lower()][:10]
+            raise BridgeError(f"No existe el grupo «{group}»."
+                              + (f" Parecidos: {', '.join(close)}" if close else ""))
+        pairs = [(v.index, g.weight, v.co) for v in me.vertices for g in v.groups
+                 if g.group == vg.index]
+        res = {"object": ob.name, "group": vg.name, "locked": vg.lock_weight,
+               **_stats([w for _, w, _ in pairs])}
+        if deform is not None:
+            res["deform_bone"] = vg.name in deform
+        nonzero = [(i, w, co) for i, w, co in pairs if w > 0]
+        if nonzero:
+            res["zero_weight_vertices"] = len(pairs) - len(nonzero)
+            res["bounds"] = {"min": [round(min(co[k] for _, _, co in nonzero), 4) for k in range(3)],
+                             "max": [round(max(co[k] for _, _, co in nonzero), 4) for k in range(3)]}
+        res["sample"] = [{"vertex": i, "weight": round(w, 4)}
+                         for i, w, _ in sorted(pairs, key=lambda p: -p[1])[:50]]
+        return res
+
+    verts = [v for v in me.vertices if v.select] if selected else list(me.vertices)
+    per_group: dict[int, list] = {}
+    no_weight, unnorm, over4 = [], [], []
+    max_infl = 0
+    for v in verts:
+        total, infl = 0.0, 0
+        for g in v.groups:
+            per_group.setdefault(g.group, []).append(g.weight)
+            if g.weight > 0 and is_deform(g.group):
+                total += g.weight
+                infl += 1
+        max_infl = max(max_infl, infl)
+        if infl == 0:
+            no_weight.append(v.index)
+        elif abs(total - 1.0) > 0.01:
+            unnorm.append(v.index)
+        if infl > 4:
+            over4.append(v.index)
+    res = {"object": ob.name, "vertices": len(me.vertices),
+           "vertex_groups_total": len(names), "armature_modifier": deform is not None}
+    if selected:
+        res["selected_vertices"] = len(verts)
+        if not verts:
+            res["note"] = "No hay vértices seleccionados."
+        elif len(verts) <= 20:
+            res["selected"] = [vertex_info(v) for v in verts]
+    res["groups"] = [{"name": names[gi], **_stats(per_group.get(gi, [])),
+                      **({"deform_bone": False} if deform is not None and names[gi] not in deform
+                         else {})}
+                     for gi in sorted(names)
+                     if not selected or gi in per_group][:MAX_ITEMS]
+    if len(names) > MAX_ITEMS:
+        res["note"] = f"Solo {MAX_ITEMS} de {len(names)} grupos; usa group."
+    res["problems"] = {
+        "without_deform_weight": {"count": len(no_weight), "sample": no_weight[:20]},
+        "not_normalized": {"count": len(unnorm), "sample": unnorm[:20]},
+        "over_4_influences": {"count": len(over4), "sample": over4[:20]},
+        "max_influences": max_infl,
+        "empty_groups": [names[gi] for gi in sorted(names) if not per_group.get(gi)
+                         or max(per_group[gi]) == 0][:50] if not selected else [],
+    }
+    if deform is not None and not selected:
+        res["problems"]["groups_without_deform_bone"] = sorted(
+            n for n in names.values() if n not in deform)[:50]
+        res["problems"]["deform_bones_without_group"] = sorted(
+            deform - set(names.values()))[:50]
+    return res
+
+
+def _action_fcurves(act):
+    """(slot, fcurve) de una acción: por capas y channelbags desde Blender 4.4, o la lista
+    antigua act.fcurves en 4.2/4.3."""
+    layers = getattr(act, "layers", None)
+    if layers is None:
+        for fc in getattr(act, "fcurves", []):
+            yield "", fc
+        return
+    for layer in layers:
+        for strip in layer.strips:
+            for cb in getattr(strip, "channelbags", []):
+                sid = cb.slot.identifier if getattr(cb, "slot", None) else ""
+                for fc in cb.fcurves:
+                    yield sid, fc
+
+
+def _idprop(v):
+    if isinstance(v, (bool, int, float, str)):
+        return v
+    for conv in ("to_dict", "to_list"):
+        if hasattr(v, conv):
+            with contextlib.suppress(Exception):
+                return getattr(v, conv)()
+    if hasattr(v, "name"):
+        return v.name
+    return str(v)[:200]
+
+
+def _action_users() -> dict:
+    """Quién usa cada acción: acción activa, tiras de NLA y constraints Action."""
+    users: dict[str, list] = {}
+
+    def add(act, what):
+        if act is not None:
+            users.setdefault(act.name, []).append(what)
+    for ob in bpy.data.objects:
+        for owner, idb in _anim_owners(ob):
+            ad = idb.animation_data
+            if ad is None:
+                continue
+            where = ob.name if owner == "object" else f"{ob.name} ({owner})"
+            slot = getattr(ad, "action_slot", None)
+            add(ad.action, {"active": where, **({"slot": slot.identifier} if slot else {})})
+            for tr in ad.nla_tracks:
+                for st in tr.strips:
+                    add(st.action, {"nla": where, "track": tr.name, "strip": st.name,
+                                    **({"muted": True} if st.mute or tr.mute else {})})
+        cons = [(None, c) for c in ob.constraints]
+        if ob.pose:
+            cons += [(pb.name, c) for pb in ob.pose.bones for c in pb.constraints]
+        for bone, c in cons:
+            if c.type == "ACTION":
+                add(c.action, {"constraint": f"{ob.name}:{bone}" if bone else ob.name,
+                               "name": c.name, **({"muted": True} if not c.enabled else {})})
+    return users
+
+
+def _action_summary(act, users: dict) -> dict:
+    fcs = list(_action_fcurves(act))
+    bones = sorted({b for b in (_path_bone(fc.data_path) for _, fc in fcs) if b})
+    d = {"name": act.name, "frames": _r(act.frame_range, 2), "channels": len(fcs),
+         "keyframes": sum(len(fc.keyframe_points) for _, fc in fcs)}
+    if act.use_frame_range:
+        d["manual_range"] = True
+    if act.use_cyclic:
+        d["cyclic"] = True
+    slots = [s.identifier for s in getattr(act, "slots", [])]
+    if slots:
+        d["slots"] = slots
+    if bones:
+        d["bones_total"] = len(bones)
+        d["bones"] = bones[:30]
+    d["users"] = act.users
+    if act.use_fake_user:
+        d["fake_user"] = True
+    if act.library:
+        d["linked_from"] = act.library.filepath
+    props = {k: _idprop(act[k]) for k in act.keys() if not k.startswith("_")}
+    if props:
+        d["custom_props"] = props
+    if act.pose_markers:
+        d["pose_markers"] = [m.name for m in act.pose_markers][:30]
+    d["used_by"] = users.get(act.name, [])
+    return d
+
+
+def cmd_actions(name: str = "", filter: str = ""):
+    """Acciones del archivo con su rango, huesos animados, slots, propiedades propias y quién
+    las usa (acción activa, NLA, constraints Action). Con name, además, sus canales."""
+    users = _action_users()
+    if name:
+        act = bpy.data.actions.get(name)
+        if act is None:
+            close = [a.name for a in bpy.data.actions if name.lower() in a.name.lower()][:10]
+            raise BridgeError(f"No existe la acción «{name}»."
+                              + (f" Parecidas: {', '.join(close)}" if close else ""))
+        d = _action_summary(act, users)
+        d.pop("bones", None)
+        flt = (filter or "").lower()
+        chans = []
+        for sid, fc in _action_fcurves(act):
+            if flt and flt not in fc.data_path.lower():
+                continue
+            kps = fc.keyframe_points
+            c = {"path": fc.data_path, "index": fc.array_index, "keyframes": len(kps)}
+            if sid and len(d.get("slots", [])) > 1:
+                c["slot"] = sid
+            if len(kps):
+                c["range"] = [round(kps[0].co[0], 2), round(kps[-1].co[0], 2)]
+                vals = [k.co[1] for k in kps]
+                c["values"] = [round(min(vals), 4), round(max(vals), 4)]
+            if fc.mute:
+                c["muted"] = True
+            if fc.modifiers:
+                c["modifiers"] = [m.type for m in fc.modifiers]
+            chans.append(c)
+        d["matching_channels"] = len(chans)
+        d["channel_list"] = chans[:MAX_CHANNELS]
+        if len(chans) > MAX_CHANNELS:
+            d["note"] = f"Solo {MAX_CHANNELS} de {len(chans)} canales; usa filter."
+        return d
+    flt = (filter or "").lower()
+    acts = [a for a in bpy.data.actions if flt in a.name.lower()]
+    res = {"total": len(bpy.data.actions), "matching": len(acts),
+           "actions": [_action_summary(a, users) for a in acts[:200]]}
+    if len(acts) > 200:
+        res["note"] = "Solo 200 acciones; usa filter."
     return res
 
 
@@ -918,8 +1277,10 @@ COMMANDS = {"ping": cmd_ping, "scene": cmd_scene, "armature": cmd_armature, "mes
             "operators": cmd_operators, "run_script": cmd_run_script,
             "run_operator": cmd_run_operator, "screenshot": cmd_screenshot,
             "api": cmd_api, "file": cmd_file, "ops_exist": cmd_ops_exist,
-            "checkpoint": cmd_checkpoint}
-READ_ONLY = ("ping", "scene", "armature", "mesh", "operators", "api", "file", "ops_exist")
+            "checkpoint": cmd_checkpoint, "drivers": cmd_drivers, "weights": cmd_weights,
+            "actions": cmd_actions}
+READ_ONLY = ("ping", "scene", "armature", "mesh", "operators", "api", "file", "ops_exist",
+             "drivers", "weights", "actions")
 
 
 def _cli(argv) -> int:
