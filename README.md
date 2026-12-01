@@ -523,10 +523,10 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 658 + 24 con `bpy` + 1 con un navegador de verdad):**
+**Pruebas automáticas (`pytest`, 660 + 24 con `bpy` + 1 con un navegador de verdad):**
 - Carpetas y dictado: listado con carpetas y archivos por separado, solo carpetas, solo archivos, búsqueda de carpetas, símbolos dichos, nombres parecidos, `propose_mkdir` con una carpeta casi igual (y `force`), mover a una carpeta que no existe, «barra baja», «guion bajo» y «punto patch» en el dictado, resumen de resultados antiguos con los totales y sin resumir dos veces. Reproduce una conversación real que salió mal.
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
-- Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
+- Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual; permisos corregidos (carpeta sin permiso de entrada, archivo setuid).
 - Descargas contra un servidor HTTP local: SHA-256 correcto, archivo corrupto, `.part` de otra versión y reanudación.
 - Motor de punta a punta con paquetes falsos: instalar, conservar el anterior, reinstalar la misma versión, versión que no arranca, volver a la anterior y paquete malicioso.
 - Agente: herramientas con argumentos rotos sin cortar la tarea; reparación del historial.

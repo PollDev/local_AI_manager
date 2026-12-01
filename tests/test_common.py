@@ -82,3 +82,21 @@ def test_sha256(tmp_path):
 
 def test_modulo_sin_qt():
     assert "PySide6" not in nm_common.__dict__
+
+
+def test_permisos_corregidos(tmp_path, mode):
+    """Una carpeta sin permiso de entrada o un archivo setuid en el paquete no pasan tal
+    cual (como root no se nota lo de la carpeta: hay que mirar el modo)."""
+    arc = tmp_path / "modos.tar.gz"
+    with tarfile.open(arc, "w:gz") as tf:
+        d = tarfile.TarInfo("bin")
+        d.type, d.mode = tarfile.DIRTYPE, 0o644
+        tf.addfile(d)
+        f = tarfile.TarInfo("bin/llama-server")
+        f.size, f.mode = 2, 0o4777
+        tf.addfile(f, io.BytesIO(b"#!"))
+    out = tmp_path / "out"
+    safe_extract(arc, out)
+    assert (out / "bin").stat().st_mode & 0o700 == 0o700
+    m = (out / "bin/llama-server").stat().st_mode
+    assert m & 0o4000 == 0 and m & 0o022 == 0 and m & 0o100

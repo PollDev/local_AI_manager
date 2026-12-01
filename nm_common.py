@@ -442,4 +442,10 @@ def safe_extract(archive: Path, dest: Path):
             members = tf.getmembers()
             for m in members:
                 _check_member(m, dest)
+                # Permisos como los deja el filtro «data»: carpetas en las que se puede
+                # entrar, y nada de setuid ni de escritura para el grupo y los demás.
+                if m.isdir():
+                    m.mode = 0o755
+                elif m.isreg():
+                    m.mode = (m.mode & 0o755) | 0o600
             tf.extractall(dest, members)

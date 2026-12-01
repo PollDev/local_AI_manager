@@ -10,6 +10,7 @@ Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 
   - Las tres valen también en `blender_inspect_file`, para un `.blend` sin abrirlo.
   - El prompt del asistente de Blender las menciona, y la receta de skinning pide comprobar con `blender_weights` que no quedan vértices sin peso.
 - **Puente 2.1** (extensión 1.1.0): hay que actualizarlo. Con Blender cerrado, **Instalar en Blender** en el asistente de Blender. Con el puente anterior, las consultas nuevas dicen que hay que actualizarlo en vez de dar un error raro.
+- **Extracción del motor con Python antiguo** (sin `tarfile.data_filter`): los permisos se corrigen como con el filtro `data` (carpetas en las que se puede entrar, sin setuid ni escritura para el grupo y los demás). Antes una carpeta del paquete sin permiso de entrada quedaba inaccesible; lo destapó una prueba que solo fallaba sin ser root.
 
 ### 1.28.1
 - **El desinstalador pregunta por los paquetes de sistema**, uno a uno y por defecto que no: `libxcb-cursor0`, `wmctrl`, `playerctl`, `xdotool`, `bubblewrap`, `python3-venv` y el `python3.X-venv` del Python del sistema, si están instalados.
