@@ -2,6 +2,13 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.29.1
+- **Volumen del reproductor a un valor con cualquier verbo**: «baja el volumen de la pista de música a 50 %», «baja la música de YouTube Music al 50 %», «sube la música al setenta por ciento», «ajusta el volumen de YouTube al 20», «deja la canción en 40», «… hasta el 10». Antes solo valía «pon … al N», y lo demás acababa en el modelo.
+  - También valen «la música», «la pista (de música)» y «el reproductor» para subir o bajar el volumen.
+  - **«La música» sin YouTube abierto es el volumen del PC**: si no hay pestaña de YouTube ni de YouTube Music (o no está la extensión), «baja la música al 25 %» cambia el volumen del sistema en vez de decir que no hay reproductor. «La canción», «el vídeo» o «YouTube Music» siguen siendo solo del reproductor, y «silencia la música» sigue siendo el volumen del PC.
+  - Volumen del PC: «baja el volumen al 30» y «sube el volumen a cuarenta» (antes solo «pon el volumen al 30»).
+- **El modelo «contesta» que cambia el volumen**: si responde «Bajando el volumen de YouTube Music al 50 %» sin elegir la acción, la app hace esa orden (como ya hacía con «Pausando la música»). Solo para el volumen; el prompt lleva además un ejemplo de volumen de YouTube Music.
+
 ### 1.29
 - **Consultas nuevas en el asistente de Blender** (libres, sin aprobación, código fijo del puente):
   - `blender_drivers`: los drivers de un objeto, de sus datos y de sus shape keys (o de todos los objetos con `name="*"`): qué propiedad y qué hueso mueven, tipo, expresión, variables con su destino (objeto, hueso, canal y espacio, o ruta de la propiedad), drivers rotos o silenciados, modificadores y la curva de mapeo si no es la de por defecto. `filter` busca también en las variables, así que «hand.L» encuentra lo que mueve ese hueso y los drivers que lo leen.

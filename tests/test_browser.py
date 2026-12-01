@@ -632,3 +632,64 @@ def test_modelo_pestanas(eng):
     a = eng.action_from_model(json.dumps({"action": "tab", "target": "play",
                                           "query": "saga de valdoria", "reply": ""}))
     assert (a.target, a.query) == ("play", "saga de valdoria")
+
+
+@pytest.mark.parametrize("text,site,value", [
+    # frases reales que acababan en el modelo y no hacían nada
+    ("Baja el volumen de la pista de música a 50%.", "", 50),
+    ("Baja la música de YouTube Music al 50%.", "youtube_music", 50),
+    ("sube la música al setenta por ciento", "", 70),
+    ("ajusta el volumen de youtube al 20", "youtube", 20),
+    ("deja la canción en 40", "", 40),
+    ("baja el volumen del reproductor hasta el 10", "", 10),
+])
+def test_volumen_del_reproductor_a_un_valor(eng, text, site, value):
+    a = eng.plan(text)
+    assert (a.kind, a.target, a.query, a.value) == ("player", "volume_set", site, value)
+    eng.browser.replies["player"] = lambda args: {"volume": args["value"], "title": "x"}
+    r = eng.execute(a)
+    assert r.ok and r.message.endswith(f"al {value} %.")
+    assert eng.browser.calls[-1][1]["tabId"] == (2 if site == "youtube" else 3)
+
+
+def test_volumen_del_pc_con_verbo(eng):
+    for text in ("baja el volumen al 30", "sube el volumen a cuarenta", "pon el volumen al 30"):
+        a = eng.plan(text)
+        assert a.kind == "volume" and a.target in ("30", "40"), text
+
+
+def test_la_musica_sin_youtube_es_el_volumen_del_pc(eng):
+    """«baja la música» va al reproductor si hay YouTube o YouTube Music; si no (o sin la
+    extensión), al volumen del PC. «la canción» o «YouTube Music» no caen al PC."""
+    a = eng.plan("baja la música")
+    assert (a.kind, a.target, a.pc_fallback) == ("player", "volume_down", True)
+    eng.browser.replies["player"] = lambda args: {"volume": 30, "title": "x"}
+    assert eng.execute(a).message == "Volumen de YouTube Music al 30 %."
+    eng.browser.tabs_list = [TABS[0]]                          # sin YouTube abierto
+    r = eng.execute(eng.plan("baja la música al 25 %"))
+    assert r.ok and ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "25%"] in eng.runner.ran
+    eng.browser.tabs_list = None                               # sin la extensión
+    assert eng.execute(eng.plan("sube la música")).ok
+    assert ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "10%+"] in eng.runner.ran
+    assert not eng.execute(eng.plan("sube la canción")).ok
+    assert not eng.execute(eng.plan("baja youtube music al 20")).ok
+    assert not eng.plan("baja la música de youtube music").pc_fallback
+
+
+@pytest.mark.parametrize("reply,kind,target,site,value", [
+    ("Bajando el volumen de la música a 50%.", "player", "volume_set", "", 50),
+    ("Bajando el volumen de YouTube Music al 50%.", "player", "volume_set", "youtube_music", 50),
+    ("Subo el volumen de la canción.", "player", "volume_up", "", 0),
+    ("Bajando el volumen.", "volume", "down", "", 0),
+    ("Poniendo el volumen al 20 %.", "volume", "20", "", 0),
+])
+def test_el_modelo_contesta_que_cambia_el_volumen(eng, reply, kind, target, site, value):
+    a = eng.action_from_model(json.dumps({"action": "none", "reply": reply}))
+    assert (a.kind, a.target, a.query, a.value, a.source) == (kind, target, site, value, "model")
+
+
+def test_otras_respuestas_del_modelo_no_se_convierten(eng):
+    for reply in ("No he entendido lo que quieres hacer.", "Poniendo Bohemian Rhapsody.",
+                  "Bajando a la calle no puedo ayudarte.", "Subo"):
+        a = eng.action_from_model(json.dumps({"action": "none", "reply": reply}))
+        assert a.kind in ("reply", "media"), reply

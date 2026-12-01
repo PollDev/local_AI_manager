@@ -595,6 +595,7 @@ class Action:
     keys: tuple = ()            # type: teclas después del texto («y pulsa intro»)
     play: bool = False          # search: poner el primer resultado (no solo buscar)
     voice: bool = False         # se pidió hablando (el aviso se dirá en voz alta)
+    pc_fallback: bool = False   # player: «la música» sin YouTube abierto → volumen del PC
 
     def describe(self) -> str:
         return {"open_app": f"abrir {self.label}", "open_url": f"abrir {self.label}",
@@ -669,6 +670,10 @@ REPLY_AS_MEDIA = [(re.compile(r"^(?:reanudando|reproduciendo|continuando|poniend
                   (re.compile(r"^(?:pasando a la siguiente|siguiente|paso a la siguiente)\b"),
                    "next")]
 
+REPLY_VOLUME_VERBS = {"bajando": "baja", "bajo": "baja", "subiendo": "sube", "subo": "sube",
+                      "silenciando": "silencia", "silencio": "silencia", "ajustando": "ajusta",
+                      "ajusto": "ajusta", "poniendo": "pon", "pongo": "pon"}
+
 # «… en YouTube Music», «… que está puesta en YouTube», «… de la pestaña de YouTube»:
 # la orden de música es para esa pestaña (se quita para reconocer la orden)
 MEDIA_SITE_RE = re.compile(r"\s+(?:(?:que|lo que)\s+(?:esta|tengo|hay)\s+(?:puesta?s?|puesto|"
@@ -690,8 +695,9 @@ VOLUME_RULES = [
     (re.compile(r"^(?:activa|pon|devuelve)\s+el\s+sonido$|^quita el silencio$|^desmutea$"),
      "unmute"),
 ]
-VOLUME_SET_RE = re.compile(r"^(?:pon\s+)?(?:el\s+)?(?:volumen|sonido)\s+(?:al|a|en)\s+"
-                           r"(\d{1,3})(?:\s*(?:por ciento|%))?$")
+_VSET_VERB = r"(?:(?:pon|baja|sube|ajusta|deja|cambia)(?:me|le|lo)?\s+)?"
+VOLUME_SET_RE = re.compile(r"^" + _VSET_VERB + r"(?:el\s+)?(?:volumen|sonido)\s+"
+                           r"(?:al|a|en|hasta(?:\s+el)?)\s+(\d{1,3})(?:\s*(?:por ciento|%))?$")
 
 FOLDER_WORD_RE = re.compile(r"^(?:carpeta|directorio)(?:\s+(?:de|del))?\s+(.+)$")
 
@@ -728,7 +734,10 @@ CANCEL_REF_RE = re.compile(r"^" + CANCEL_VERB + r"\s+(?:el|la)\s+(?:de|del|para)
 LABEL_EDGE_RE = re.compile(r"^(?:que|de|para|y|por|a|en|dentro de)\s+|\s+(?:y|de|para|en)$")
 
 # navegador: el reproductor de YouTube / YouTube Music y las pestañas
-_POBJ = r"(cancion|tema|video|youtube music|youtube)"
+_POBJ = (r"(cancion|tema|video|musica|pista de musica|pista de audio|pista|reproductor|"
+         r"youtube music|youtube)")
+# «baja la música»: si no hay YouTube ni YouTube Music, es el volumen del PC
+GENERIC_POBJ = {"musica", "pista de musica", "pista de audio", "pista"}
 _PART = r"(?:(?:a|al|de|del|en)\s+)?(?:(?:la|esta|esa|el|este|ese)\s+)?"
 _PSITE = r"(?:\s+(?:de|en)\s+(youtube music|youtube))?"       # «el vídeo de YouTube»
 PLAYER_RULES = [
@@ -741,9 +750,9 @@ PLAYER_RULES = [
     (re.compile(r"^(?:quita(?:le)? el silencio|activa el sonido|desmutea|devuelve el sonido)"
                 r"\s+" + _PART + _POBJ + _PSITE + "$"), "unmute"),
 ]
-PLAYER_SET_RE = re.compile(r"^(?:pon(?:me|le)?\s+)?(?:el\s+)?(?:volumen\s+(?:de|del|a|al)\s+)?"
-                           r"(?:(?:la|esta|el|este)\s+)?" + _POBJ +
-                           r"\s+(?:al|a|en)\s+(\d{1,3})(?:\s+por ciento)?$")
+PLAYER_SET_RE = re.compile(r"^" + _VSET_VERB + r"(?:el\s+)?(?:(?:volumen|sonido)\s+(?:de|del|a|al)\s+)?"
+                           r"(?:(?:la|esta|esa|el|este|ese)\s+)?" + _POBJ + _PSITE +
+                           r"\s+(?:al|a|en|hasta(?:\s+el)?)\s+(\d{1,3})(?:\s+por ciento)?$")
 _SONG = r"(?:\s+(?:a\s+|al\s+)?(?:(?:la|esta|esa|el|este|ese)\s+)?(?:cancion|tema|video))?"
 LIKE_RE = re.compile(r"^(?:dale|da|pon(?:le)?|marca(?:la|lo)?|deja(?:le)?)\s+(?:un\s+|a\s+|al\s+)?"
                      r"(?:like|me gusta|megusta|corazon)" + _SONG + "$|"
@@ -786,6 +795,10 @@ TAB_PLAY_RE = re.compile(r"^(?:(?:ve|vete|vayas|vaya|ir)\s+a\s+las\s+pestanas(?:
                          r"(?:a reproducir\s+)?(?:la\s+)?(?:pestana|tab)\s+(?:a reproducir\s+)?"
                          r"(?:de\s+|del\s+|que\s+)?(.+?)(?:\s+a reproducir)?$")
 SITE_NAMES = {"youtube_music": "YouTube Music", "youtube": "YouTube"}
+
+
+PC_VOLUME = {"volume_up": "up", "volume_down": "down", "volume_set": "", "mute": "mute",
+             "unmute": "unmute"}
 
 
 def obj_site(word: str) -> str:
@@ -1143,12 +1156,16 @@ class CommandEngine:
         """Pestañas y reproductor de YouTube / YouTube Music."""
         for rx, what in PLAYER_RULES:
             m = rx.match(t)
+            if m and what in ("mute", "unmute") and m.group(1) in GENERIC_POBJ:
+                continue                          # «silencia la música»: el volumen del PC
             if m:
-                return Action("player", target=what, query=obj_site(m.group(2) or m.group(1)))
+                return Action("player", target=what, query=obj_site(m.group(2) or m.group(1)),
+                              pc_fallback=m.group(1) in GENERIC_POBJ and not m.group(2))
         m = PLAYER_SET_RE.match(words_to_numbers(t))
         if m:
-            return Action("player", target="volume_set", query=obj_site(m.group(1)),
-                          value=min(100, int(m.group(2))))
+            return Action("player", target="volume_set", query=obj_site(m.group(2) or m.group(1)),
+                          value=min(100, int(m.group(3))),
+                          pc_fallback=m.group(1) in GENERIC_POBJ and not m.group(2))
         if UNLIKE_RE.match(t):
             return Action("player", target="unlike")
         if DISLIKE_RE.match(t):
@@ -1263,7 +1280,7 @@ class CommandEngine:
         for rx, what in MEDIA_RULES:
             if rx.match(bare):
                 return Action("media", target=what, query=site)
-        m = VOLUME_SET_RE.match(t)
+        m = VOLUME_SET_RE.match(words_to_numbers(t))
         if m:
             return Action("volume", target=str(min(100, int(m.group(1)))))
         for rx, what in VOLUME_RULES:
@@ -1355,6 +1372,28 @@ class CommandEngine:
                         return Action("media", target=what, query=obj_site(m.group(1)),
                                       source="memory")
         return None
+
+    def _reply_as_volume(self, r: str) -> Action | None:
+        """«bajando el volumen de youtube music al 50» → la orden «baja el volumen de…».
+        Solo para volumen: lo demás que «conteste» el modelo se queda en respuesta."""
+        first, _, rest = r.partition(" ")
+        verb = REPLY_VOLUME_VERBS.get(first)
+        if not verb or not rest:
+            return None
+        a = self._browser_rule(f"{verb} {rest}")
+        if a is None:
+            t = words_to_numbers(f"{verb} {rest}")
+            m = VOLUME_SET_RE.match(t)
+            if m:
+                a = Action("volume", target=str(min(100, int(m.group(1)))))
+            else:
+                a = next((Action("volume", target=w) for rx, w in VOLUME_RULES if rx.match(t)),
+                         None)
+        if a is None or a.kind not in ("player", "volume") or a.target in (
+                "like", "unlike", "dislike", "now_playing"):
+            return None
+        a.source = "model"
+        return a
 
     def _site(self, key: str) -> Action:
         s = self.sites()[key]
@@ -1475,6 +1514,8 @@ class CommandEngine:
             "\"query\":\"Queen\"}\n"
             "«¿qué canción es?» → {\"action\":\"player\",\"target\":\"now_playing\","
             "\"query\":\"\"}\n"
+            "«baja la música de YouTube Music al 50 %» → {\"action\":\"player\","
+            "\"target\":\"50\",\"query\":\"youtube_music\"}\n"
             "«en la calculadora escribe 1955» → {\"action\":\"type\",\"target\":\"Calculadora\","
             "\"query\":\"1955\"}\n"
             "«escribe dentro que mañana llamo» → {\"action\":\"type\",\"target\":\"\","
@@ -1531,6 +1572,9 @@ class CommandEngine:
         no = Action("reply", label=reply or "No sé hacer eso como orden rápida.", source="model")
         if kind == "none" and reply:              # dice que lo hace, pero no ha elegido nada
             r = normalize(reply)
+            a = self._reply_as_volume(r)          # «Bajando el volumen de la música a 50 %»
+            if a:
+                return a
             for rx, what in REPLY_AS_MEDIA:
                 if rx.match(r):
                     mm = re.search(r"\b(youtube music|youtube)\b", r)
@@ -1941,9 +1985,11 @@ class CommandEngine:
         tabs = self.browser_tabs()
         if a.target == "now_playing":
             return self.now_playing(tabs)
+        t = player_tab(tabs, a.query) if tabs is not None else None
+        if not t and a.pc_fallback and a.target in PC_VOLUME:
+            return self.volume(str(a.value) if a.target == "volume_set" else PC_VOLUME[a.target])
         if tabs is None:
             return Result(False, self.NO_BROWSER)
-        t = player_tab(tabs, a.query)
         if not t:
             where = SITE_NAMES.get(a.query, "YouTube ni YouTube Music")
             return Result(False, f"No tienes {where} abierto en el navegador.")
