@@ -25,6 +25,8 @@ def no_real_browser(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(nm_browser, "socket_dir", lambda: base / "run")
     monkeypatch.setattr(nm_browser, "config_home", lambda: base / "config")
     monkeypatch.setattr(nm_browser, "data_dir", lambda: base / "data")
+    monkeypatch.setattr(nm_browser, "home_dir", lambda: base / "home")     # ~/.mozilla
+    monkeypatch.setattr(nm_browser, "firefox_installed", lambda: False)
     return base
 
 

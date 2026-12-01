@@ -8,6 +8,9 @@
 // YouTube Music volumen, me gusta, qué suena y buscar y poner. Nada de ejecutar código
 // que llegue de fuera.
 
+// Chromium usa chrome.* y Firefox browser.* (las dos con promesas): el mismo código vale
+// para los dos.
+const api = typeof browser !== "undefined" ? browser : chrome;
 const HOST = "com.localaimanager.browser";
 const SEARCH = {
   youtube_music: (q) => "https://music.youtube.com/search?q=" + encodeURIComponent(q),
@@ -18,6 +21,10 @@ const PLAYER_HOSTS = ["music.youtube.com", "www.youtube.com", "youtube.com", "m.
 let port = null;
 
 function browserName() {
+  if (typeof browser !== "undefined" || /Firefox\//.test(navigator.userAgent)) {
+    for (const k of ["LibreWolf", "Waterfox"]) if (navigator.userAgent.includes(k)) return k;
+    return "Firefox";
+  }
   if (navigator.brave) return "Brave";
   const brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
   const known = ["Brave", "Google Chrome", "Microsoft Edge", "Vivaldi", "Opera", "Chromium"];
@@ -28,24 +35,24 @@ function browserName() {
 function connect() {
   if (port) return;
   try {
-    port = chrome.runtime.connectNative(HOST);
+    port = api.runtime.connectNative(HOST);
   } catch (e) {
     port = null;
     return;
   }
   port.onMessage.addListener(onMessage);
   port.onDisconnect.addListener(() => {
-    void chrome.runtime.lastError;   // sin la app instalada: se reintenta con la alarma
+    void api.runtime.lastError;   // sin la app instalada: se reintenta con la alarma
     port = null;
   });
   port.postMessage({type: "hello", browser: browserName(),
-                    version: chrome.runtime.getManifest().version});
+                    version: api.runtime.getManifest().version});
 }
 
-chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
-chrome.alarms.create("reconnect", {periodInMinutes: 1});
-chrome.alarms.onAlarm.addListener(connect);
+api.runtime.onStartup.addListener(connect);
+api.runtime.onInstalled.addListener(connect);
+api.alarms.create("reconnect", {periodInMinutes: 1});
+api.alarms.onAlarm.addListener(connect);
 connect();
 
 async function onMessage(msg) {
@@ -69,22 +76,22 @@ function tabInfo(t, focusedWindow) {
 }
 
 async function focusTab(tab) {
-  await chrome.tabs.update(tab.id, {active: true});
-  await chrome.windows.update(tab.windowId, {focused: true});
+  await api.tabs.update(tab.id, {active: true});
+  await api.windows.update(tab.windowId, {focused: true});
 }
 
 function waitComplete(tabId, timeoutMs) {
   return new Promise((resolve) => {
     const done = (ok) => {
       clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
+      api.tabs.onUpdated.removeListener(listener);
       resolve(ok);
     };
     const listener = (id, info) => {
       if (id === tabId && info.status === "complete") done(true);
     };
     const timer = setTimeout(() => done(false), timeoutMs);
-    chrome.tabs.onUpdated.addListener(listener);
+    api.tabs.onUpdated.addListener(listener);
   });
 }
 
@@ -101,49 +108,49 @@ function isPlayerTab(tab) {
 }
 
 async function getTab(tabId) {
-  const tab = await chrome.tabs.get(Number(tabId));
+  const tab = await api.tabs.get(Number(tabId));
   if (!isPlayerTab(tab)) throw new Error("esa pestaña no es de YouTube ni de YouTube Music");
   return tab;
 }
 
 async function runInPage(tabId, func, args) {
-  const [r] = await chrome.scripting.executeScript({target: {tabId: tabId}, world: "MAIN",
+  const [r] = await api.scripting.executeScript({target: {tabId: tabId}, world: "MAIN",
                                                     func: func, args: args || []});
   return (r && r.result) || {error: "la página no ha respondido"};
 }
 
 const HANDLERS = {
-  hello: async () => ({browser: browserName(), version: chrome.runtime.getManifest().version}),
+  hello: async () => ({browser: browserName(), version: api.runtime.getManifest().version}),
 
   // la app ha copiado una versión nueva de la extensión: volver a cargarla desde el disco
   reload: async () => {
-    setTimeout(() => chrome.runtime.reload(), 300);
+    setTimeout(() => api.runtime.reload(), 300);
     return {done: true};
   },
 
   tabs: async () => {
-    const win = await chrome.windows.getLastFocused().catch(() => null);
-    const tabs = await chrome.tabs.query({});
+    const win = await api.windows.getLastFocused().catch(() => null);
+    const tabs = await api.tabs.query({});
     return {tabs: tabs.map((t) => tabInfo(t, win && win.id))};
   },
 
   focus: async ({tabId}) => {
-    const tab = await chrome.tabs.get(Number(tabId));
+    const tab = await api.tabs.get(Number(tabId));
     await focusTab(tab);
     return {done: true, title: tab.title};
   },
 
   close: async ({tabId}) => {
-    const tab = await chrome.tabs.get(Number(tabId));
-    await chrome.tabs.remove(tab.id);
+    const tab = await api.tabs.get(Number(tabId));
+    await api.tabs.remove(tab.id);
     return {done: true, title: tab.title};
   },
 
   open: async ({url, tabId}) => {
     if (!isWeb(url)) return {error: "solo direcciones web"};
-    const tab = tabId ? await chrome.tabs.update(Number(tabId), {url: url, active: true})
-                      : await chrome.tabs.create({url: url, active: true});
-    await chrome.windows.update(tab.windowId, {focused: true});
+    const tab = tabId ? await api.tabs.update(Number(tabId), {url: url, active: true})
+                      : await api.tabs.create({url: url, active: true});
+    await api.windows.update(tab.windowId, {focused: true});
     return {done: true, tabId: tab.id};
   },
 
@@ -154,7 +161,7 @@ const HANDLERS = {
   },
 
   now_playing: async ({tabId}) => {
-    const tab = await chrome.tabs.get(Number(tabId));
+    const tab = await api.tabs.get(Number(tabId));
     if (!isPlayerTab(tab)) return {title: tab.title || ""};
     return await runInPage(tab.id, pageNowPlaying, []);
   },
@@ -162,9 +169,9 @@ const HANDLERS = {
   search_play: async ({tabId, site, query, play}) => {
     if (!SEARCH[site] || !query) return {error: "búsqueda no válida"};
     const url = SEARCH[site](String(query));
-    let tab = tabId ? await chrome.tabs.update(Number(tabId), {url: url, active: true})
-                    : await chrome.tabs.create({url: url, active: true});
-    await chrome.windows.update(tab.windowId, {focused: true});
+    let tab = tabId ? await api.tabs.update(Number(tabId), {url: url, active: true})
+                    : await api.tabs.create({url: url, active: true});
+    await api.windows.update(tab.windowId, {focused: true});
     if (!play) return {done: true};
     await waitComplete(tab.id, 15000);
     const r = await runInPage(tab.id, pagePlayFirst, [site]);

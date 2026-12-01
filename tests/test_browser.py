@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import zipfile
 import os
 import shutil
 import stat
@@ -193,6 +194,45 @@ def test_instalar(no_real_browser):
     assert nb.ext_outdated() and nb.needs_update()
     paths = nb.uninstall_paths()
     assert launcher in paths and nb.ext_dir() in paths and len(paths) == 4
+
+
+def test_firefox(no_real_browser, monkeypatch):
+    home = no_real_browser / "home"
+    (home / ".librewolf").mkdir(parents=True)
+    assert nb.firefox_dirs() == [("LibreWolf", home / ".librewolf")]
+    monkeypatch.setattr(nb, "firefox_installed", lambda: True)    # Firefox sin abrir aún
+    assert [n for n, _ in nb.firefox_dirs()] == ["Firefox", "LibreWolf"]
+    done = nb.install("/usr/bin/python3")
+    assert done == ["Firefox", "LibreWolf"] and nb.installed_in() == ["Firefox", "LibreWolf"]
+    man = json.loads((home / ".mozilla/native-messaging-hosts/com.localaimanager.browser.json")
+                     .read_text())
+    assert man["allowed_extensions"] == [nb.GECKO_ID] and "allowed_origins" not in man
+    assert man["path"] == str(nb.launcher_path()) and man["type"] == "stdio"
+    # su propio manifiesto: MV2 persistente, mismos permisos y versión, sin la clave de Chromium
+    chrome = json.loads((ROOT / "browser_ext" / "manifest.json").read_text())
+    ff = json.loads((nb.firefox_ext_dir() / "manifest.json").read_text())
+    assert ff["manifest_version"] == 2 and ff["background"] == {"scripts": ["background.js"],
+                                                                "persistent": True}
+    assert ff["version"] == chrome["version"] and "key" not in ff
+    assert ff["browser_specific_settings"]["gecko"]["id"] == nb.GECKO_ID
+    assert set(ff["permissions"]) == set(chrome["permissions"]) | set(chrome["host_permissions"])
+    with zipfile.ZipFile(nb.firefox_xpi()) as z:
+        assert sorted(z.namelist()) == ["background.js", "manifest.json"]
+        assert json.loads(z.read("manifest.json")) == ff
+        assert z.read("background.js") == (ROOT / "browser_ext" / "background.js").read_bytes()
+    assert not nb.ext_outdated()
+    (nb.firefox_ext_dir() / "background.js").write_text("// viejo")
+    assert nb.ext_outdated()
+    paths = nb.uninstall_paths()
+    assert nb.firefox_ext_dir() in paths and nb.firefox_xpi() in paths
+    assert sum(p.suffix == ".json" for p in paths) == 2
+
+
+def test_background_vale_para_firefox():
+    js = (ROOT / "browser_ext" / "background.js").read_text()
+    assert 'const api = typeof browser !== "undefined" ? browser : chrome;' in js
+    assert js.count("chrome") == 2                       # solo en el comentario y esa línea
+    assert "Firefox" in js
 
 
 # ----------------------------------------------------------------- elegir pestaña
@@ -567,9 +607,9 @@ def test_extension_se_recarga_sola(tmp_path):
 
     e = FakeExtension(tmp_path / "run", answer=answer).start()      # dice versión 1.0
     link = nb.BrowserLink(tmp_path / "run")
-    assert nb.ext_version() == "1.1"
+    assert nb.ext_version() == "1.2"
     assert nb.refresh_extension(link) == "reloading" and asked == ["reload"]
-    e.host.info["version"] = "1.1"
+    e.host.info["version"] = "1.2"
     assert nb.refresh_extension(link) == "" and asked == ["reload"]
     e.close()
 

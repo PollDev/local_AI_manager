@@ -114,9 +114,9 @@ class BrowserDialog(QDialog):
             "«cierra esta pestaña»), van a la pestaña de un sitio si ya está abierta y, en "
             "YouTube y YouTube Music, suben o bajan el volumen del vídeo («baja el volumen "
             "de la canción»), dan «me gusta», dicen qué suena y buscan y ponen lo que pidas "
-            "(«pon Bohemian Rhapsody»).<br>Solo navegadores de la familia Chromium (Brave, "
-            "Chrome, Chromium, Vivaldi, Edge). La extensión solo entiende esas órdenes y "
-            "solo habla con esta app.")
+            "(«pon Bohemian Rhapsody»).<br>Navegadores de la familia Chromium (Brave, "
+            "Chrome, Chromium, Vivaldi, Edge) y Firefox (128 o posterior; también LibreWolf "
+            "y Waterfox). La extensión solo entiende esas órdenes y solo habla con esta app.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
 
@@ -145,6 +145,25 @@ class BrowserDialog(QDialog):
         row.addWidget(copy)
         row.addWidget(opn)
         lay.addLayout(row)
+        ff = QLabel(
+            "<b>2 (Firefox).</b> Abre <code>about:debugging#/runtime/this-firefox</code>, pulsa "
+            "<b>Cargar complemento temporal…</b> y elige el <code>manifest.json</code> de esta "
+            "carpeta. Firefox lo quita al cerrarse: para que se quede, instala el "
+            "<code>.xpi</code> en Firefox Developer Edition, Nightly o ESR con "
+            "<code>xpinstall.signatures.required</code> en <i>false</i> (en "
+            "<code>about:config</code>), o fírmalo como complemento no listado en "
+            "addons.mozilla.org.")
+        ff.setWordWrap(True)
+        lay.addWidget(ff)
+        row = QHBoxLayout()
+        self.ff_path = QLineEdit(str(nm_browser.firefox_ext_dir()), readOnly=True)
+        ff_open = QPushButton("Abrir carpeta")
+        ff_open.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(self.ff_path.text())))
+        row.addWidget(self.ff_path, 1)
+        row.addWidget(ff_open)
+        lay.addLayout(row)
+        self._ff_widgets = (ff, self.ff_path, ff_open)
         lay.addWidget(QLabel(
             "<b>3.</b> Listo: se conecta sola cada vez que abres el navegador. Si no, "
             "recarga la extensión (⟳) o reinicia el navegador y pulsa Comprobar.<br>"
@@ -166,7 +185,7 @@ class BrowserDialog(QDialog):
             return
         if not done:
             QMessageBox.information(self, "Navegador", "No encuentro ningún navegador de la "
-                                    "familia Chromium en este equipo.")
+                                    "familia Chromium ni Firefox en este equipo.")
         self.refresh()
 
     def refresh(self):
@@ -183,6 +202,9 @@ class BrowserDialog(QDialog):
         self.where.setText("Registrado en: " + ", ".join(regs) if regs else
                            "Todavía no está registrado.")
         self.install_btn.setText("Registrar otra vez" if regs else "Registrar")
+        has_ff = bool(nm_browser.firefox_dirs())
+        for w in self._ff_widgets:
+            w.setVisible(has_ff)
 
 
 class CommandsTab(QWidget):

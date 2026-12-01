@@ -1,6 +1,6 @@
 """
-Conexión de las órdenes rápidas con el navegador (Brave, Chrome, Chromium, Vivaldi, Edge…).
-Sin Qt.
+Conexión de las órdenes rápidas con el navegador (Brave, Chrome, Chromium, Vivaldi, Edge…
+y Firefox). Sin Qt.
 
 Cómo funciona:
 - La extensión `browser_ext/` (se carga una vez en el navegador como «descomprimida»)
@@ -12,7 +12,10 @@ Cómo funciona:
   poner en YouTube y YouTube Music): la app no puede mandarle código.
 
 Aquí también está la instalación: el lanzador del programa y su manifiesto en la carpeta
-NativeMessagingHosts de cada navegador de la familia Chromium que haya en el equipo.
+NativeMessagingHosts de cada navegador de la familia Chromium que haya en el equipo, y en
+native-messaging-hosts de Firefox (y LibreWolf, Waterfox). Firefox usa el mismo background.js
+con otro manifiesto (Manifest V2 con página de fondo persistente, para que la conexión con el
+programa no se corte), que se genera aquí junto con su .xpi.
 """
 import json
 import os
@@ -21,6 +24,7 @@ import socket
 import stat
 import sys
 import urllib.parse
+import zipfile
 from pathlib import Path
 
 from nm_browser_host import socket_dir
@@ -29,6 +33,16 @@ HOST_NAME = "com.localaimanager.browser"
 EXT_ID = "cnjbflmnigpakbpghbgcmlkhfbonggcd"   # fijo: sale de la clave pública de manifest.json
 APP_DIR = Path(__file__).resolve().parent
 EXT_SRC = APP_DIR / "browser_ext"
+GECKO_ID = "browser@localaimanager"           # ID de la extensión en Firefox
+FIREFOX_MIN = "128.0"                         # scripting.executeScript con world MAIN
+
+# navegadores de la familia Firefox: carpeta (dentro de ~) → nombre para mostrar
+FIREFOX_BROWSERS = {
+    ".mozilla": "Firefox",
+    "snap/firefox/common/.mozilla": "Firefox (snap)",
+    ".librewolf": "LibreWolf",
+    ".waterfox": "Waterfox",
+}
 
 # carpetas de configuración conocidas (dentro de ~/.config) → nombre para mostrar
 KNOWN_BROWSERS = {
@@ -57,6 +71,14 @@ def data_dir() -> Path:
     return DATA_DIR
 
 
+def home_dir() -> Path:
+    return Path.home()
+
+
+def firefox_installed() -> bool:
+    return bool(shutil.which("firefox"))
+
+
 def config_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 
@@ -82,6 +104,67 @@ def chromium_dirs() -> list[tuple[str, Path]]:
             out.append((p.name, p))
             seen.add(p.resolve())
     return out
+
+
+def firefox_dirs() -> list[tuple[str, Path]]:
+    """Carpetas de los navegadores Firefox del equipo: [(nombre, ruta)]. ~/.mozilla cuenta
+    también si aún no existe pero Firefox está instalado (no se ha abierto nunca)."""
+    home = home_dir()
+    out = []
+    for rel, name in FIREFOX_BROWSERS.items():
+        p = home / rel
+        if p.is_dir() or (rel == ".mozilla" and firefox_installed()):
+            out.append((name, p))
+    return out
+
+
+def firefox_host_manifest(launcher: Path) -> dict:
+    return {"name": HOST_NAME,
+            "description": "Local AI Manager: órdenes rápidas en el navegador",
+            "path": str(launcher), "type": "stdio",
+            "allowed_extensions": [GECKO_ID]}
+
+
+def firefox_manifest() -> dict:
+    """Manifiesto para Firefox a partir del de Chromium (mismos permisos y versión)."""
+    src = json.loads((EXT_SRC / "manifest.json").read_text(encoding="utf-8"))
+    return {"manifest_version": 2, "name": src["name"], "version": src["version"],
+            "description": src["description"],
+            "browser_specific_settings": {"gecko": {"id": GECKO_ID,
+                                                    "strict_min_version": FIREFOX_MIN}},
+            "background": {"scripts": ["background.js"], "persistent": True},
+            "permissions": src["permissions"] + src["host_permissions"]}
+
+
+def firefox_ext_dir() -> Path:
+    return data_dir() / "browser_ext_firefox"
+
+
+def firefox_xpi() -> Path:
+    return data_dir() / "local-ai-manager-firefox.xpi"
+
+
+def _write_firefox_ext():
+    dst = firefox_ext_dir()
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    manifest = json.dumps(firefox_manifest(), indent=2, ensure_ascii=False) + "\n"
+    (dst / "manifest.json").write_text(manifest, encoding="utf-8")
+    shutil.copy2(EXT_SRC / "background.js", dst / "background.js")
+    xpi = firefox_xpi()
+    tmp = xpi.with_suffix(".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", manifest)
+        z.write(dst / "background.js", "background.js")
+    tmp.replace(xpi)
+
+
+def _host_files() -> list[tuple[str, Path]]:
+    """(navegador, manifiesto del programa) en todos los navegadores que hay."""
+    return ([(n, d / "NativeMessagingHosts" / f"{HOST_NAME}.json") for n, d in chromium_dirs()]
+            + [(n, d / "native-messaging-hosts" / f"{HOST_NAME}.json")
+               for n, d in firefox_dirs()])
 
 
 def host_manifest(launcher: Path) -> dict:
@@ -119,20 +202,35 @@ def install(python: str | None = None) -> list[str]:
         (hosts / f"{HOST_NAME}.json").write_text(
             json.dumps(host_manifest(launcher), indent=2), encoding="utf-8")
         done.append(name)
+    firefox = firefox_dirs()
+    if firefox:
+        _write_firefox_ext()
+    for name, d in firefox:
+        hosts = d / "native-messaging-hosts"
+        hosts.mkdir(parents=True, exist_ok=True)
+        (hosts / f"{HOST_NAME}.json").write_text(
+            json.dumps(firefox_host_manifest(launcher), indent=2), encoding="utf-8")
+        done.append(name)
     return done
 
 
 def installed_in() -> list[str]:
-    return [name for name, d in chromium_dirs()
-            if (d / "NativeMessagingHosts" / f"{HOST_NAME}.json").is_file()]
+    return [name for name, f in _host_files() if f.is_file()]
 
 
 def ext_outdated() -> bool:
-    """La copia de la extensión no es la de esta versión de la app."""
+    """La copia de la extensión (o la de Firefox, si está) no es la de esta versión."""
     try:
-        return any((EXT_SRC / f).read_bytes() != (ext_dir() / f).read_bytes()
-                   for f in ("manifest.json", "background.js"))
-    except OSError:
+        if any((EXT_SRC / f).read_bytes() != (ext_dir() / f).read_bytes()
+               for f in ("manifest.json", "background.js")):
+            return True
+        ff = firefox_ext_dir()
+        if ff.exists():
+            return ((ff / "background.js").read_bytes() != (EXT_SRC / "background.js").read_bytes()
+                    or json.loads((ff / "manifest.json").read_text(encoding="utf-8"))
+                    != firefox_manifest())
+        return False
+    except (OSError, ValueError):
         return True
 
 
@@ -173,9 +271,9 @@ def refresh_extension(link: "BrowserLink") -> str:
 
 def uninstall_paths() -> list[Path]:
     """Lo que deja la instalación: manifiestos, lanzador y copia de la extensión."""
-    out = [d / "NativeMessagingHosts" / f"{HOST_NAME}.json" for _, d in chromium_dirs()]
-    out = [p for p in out if p.is_file()]
-    return out + [p for p in (launcher_path(), ext_dir()) if p.exists()]
+    out = [f for _, f in _host_files() if f.is_file()]
+    return out + [p for p in (launcher_path(), ext_dir(), firefox_ext_dir(), firefox_xpi())
+                  if p.exists()]
 
 
 # ============================================================ conexión

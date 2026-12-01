@@ -2,6 +2,14 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.33
+- **Extensión del navegador para Firefox** (128 o posterior; también LibreWolf y Waterfox): las mismas órdenes que en Brave y Chrome (pestañas, volumen, me gusta, qué suena, buscar y poner en YouTube y YouTube Music).
+  - **🌐 Navegador… → Registrar** pone el manifiesto del programa en `~/.mozilla/native-messaging-hosts/` (y en LibreWolf, Waterfox y el Firefox snap si están), con el ID de la extensión en `allowed_extensions`, y genera la extensión para Firefox (`browser_ext_firefox/`) y su `.xpi`.
+  - Mismo `background.js` para todos (usa `browser.*` en Firefox y `chrome.*` en Chromium), con un manifiesto propio para Firefox: Manifest V2 con página de fondo persistente, para que no se duerma y corte la conexión.
+  - Cargarla: `about:debugging` → *Cargar complemento temporal…* (hasta cerrar Firefox), o el `.xpi` en Developer Edition/Nightly/ESR sin exigir firma, o firmado como complemento no listado. El diálogo lo explica si hay Firefox.
+  - El desinstalador quita también el registro y la extensión de Firefox.
+- **Extensión 1.2** (la de Chromium también): la app le pide que se recargue sola.
+
 ### 1.32
 - **Actualizar desde la app** (Servidor → *Ajustes* → **Buscar actualizaciones**): pregunta a GitHub por las etiquetas `vX.Y` del repositorio y, si hay una versión más nueva, enseña lo que cambia (las secciones nuevas del `CHANGELOG.md`).
   - **Actualizar y reiniciar**: baja el código de esa etiqueta por HTTPS, lo extrae con la extracción segura, comprueba que trae `install.sh` y que su `VERSION` es la anunciada, ejecuta su instalador sin preguntas, para el servidor y vuelve a abrir la app. Tus modelos, configuración e historial se quedan.

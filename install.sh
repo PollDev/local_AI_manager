@@ -80,6 +80,7 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
 
     local program=("$APP_DIR" "$VENV" "$BASE/local_ai_bridge.zip" "$LOG"
                    "$BASE/_blender_task.py" "$BASE/run" "$BASE/browser_host" "$BASE/browser_ext"
+                   "$BASE/browser_ext_firefox" "$BASE/local-ai-manager-firefox.xpi"
                    "$LAUNCHER" "$DESKTOP" "$OLD_DESKTOP")
     [[ -n "${XDG_RUNTIME_DIR:-}" ]] && program+=("$XDG_RUNTIME_DIR/local-ai-manager"
                                                "$XDG_RUNTIME_DIR/local-ai-manager.sock")
