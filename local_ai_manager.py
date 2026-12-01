@@ -36,7 +36,7 @@ class _HotkeySignals(QObject):
 from nm_common import (APP_ID, APP_VERSION, app_socket_path, migrate_legacy, describe_sampling,  # noqa: E402
                        engine_lib_dirs, expand, find_mmproj, find_models, load_config,
                        port_in_use, sampling_for, save_config, server_binary,
-                       vision_args)
+                       vision_args, LIGHT_PROFILE, light_profile, pick_light_model)
 from nm_assistant import AssistantTab  # noqa: E402
 from nm_commands_tab import CommandsTab  # noqa: E402
 from nm_downloads import DownloadsDialog  # noqa: E402
@@ -78,6 +78,8 @@ class Collapsible(QWidget):
 
 
 class MainWindow(QMainWindow):
+    lightChanged = Signal(bool)        # se ha entrado o salido del perfil Ligero
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"Local AI Manager {APP_VERSION}")
@@ -130,6 +132,12 @@ class MainWindow(QMainWindow):
         self.profile_combo = QComboBox()
         self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
         top.addWidget(self.profile_combo)
+        self.light_btn = QPushButton("🪶 Ligero", checkable=True, toolTip=(
+            "Cambia al perfil Ligero: un modelo pequeño (4B), 8K de contexto y GPU en Auto, "
+            "para tener el asistente abierto junto a Blender. Si el servidor está en marcha, "
+            "lo reinicia con él. Vuelve a pulsarlo para volver a tu perfil."))
+        self.light_btn.clicked.connect(self.set_light)
+        top.addWidget(self.light_btn)
         self.dl_btn = QPushButton("Descargas…")
         self.dl_btn.clicked.connect(self.open_downloads)
         top.addWidget(self.dl_btn)
@@ -335,6 +343,7 @@ class MainWindow(QMainWindow):
         if prof is None:
             return
         self.current_profile = name
+        self._sync_light_btn()
         self.ngl_spin.setValue(int(prof["ngl"]))
         self.ctx_spin.setValue(int(prof["ctx"]))
         self.port_spin.setValue(int(prof["port"]))
@@ -352,6 +361,79 @@ class MainWindow(QMainWindow):
             self.model_combo.setCurrentIndex(idx)
         self._sync_model_args()
         self._update_sampling()
+
+    # ------------------------------------------------------- perfil Ligero
+    def is_light(self) -> bool:
+        return self.current_profile == LIGHT_PROFILE
+
+    def _sync_light_btn(self):
+        on = self.is_light()
+        self.light_btn.blockSignals(True)
+        self.light_btn.setChecked(on)
+        self.light_btn.blockSignals(False)
+        self.lightChanged.emit(on)
+
+    def _ensure_light_profile(self) -> bool:
+        """Crea (o repara) el perfil Ligero con el mejor modelo pequeño que haya."""
+        prof = self.cfg["profiles"].get(LIGHT_PROFILE)
+        if prof and prof.get("model") and os.path.isfile(prof["model"]):
+            return True
+        model = pick_light_model(find_models(self.cfg["models_dir"]))
+        if model is None:
+            r = QMessageBox.question(
+                self, "Perfil Ligero",
+                "No tienes ningún modelo pequeño (de 4B o menos) en la carpeta de modelos.\n\n"
+                "Para usar el asistente junto a Blender, descarga Nemotron 3 Nano 4B o "
+                "Qwen3.5 4B (Q4_K_M, unos 2,5 GB). ¿Abrir Descargas?")
+            if r == QMessageBox.Yes:
+                self.open_downloads()
+            return False
+        base = self.cfg["profiles"].get(self.current_profile, {})
+        if prof:
+            prof["model"] = str(model)
+        else:
+            self.cfg["profiles"][LIGHT_PROFILE] = light_profile(str(model), base)
+            self.profile_combo.blockSignals(True)
+            self.profile_combo.addItem(LIGHT_PROFILE)
+            self.profile_combo.blockSignals(False)
+        self._refresh_models()
+        return True
+
+    def set_light(self, on: bool) -> bool:
+        """Entra o sale del perfil Ligero; reinicia el servidor si estaba en marcha."""
+        on = bool(on)
+        if on == self.is_light():
+            self._sync_light_btn()
+            return True
+        if self.state == LOADING:
+            self.statusBar().showMessage("Espera a que termine de cargar el modelo.", 4000)
+            self._sync_light_btn()
+            return False
+        if on:
+            if not self._ensure_light_profile():
+                self._sync_light_btn()
+                return False
+            self.cfg["light_return"] = self.current_profile
+            target = LIGHT_PROFILE
+        else:
+            back = self.cfg.get("light_return")
+            names = [n for n in self.cfg["profiles"] if n != LIGHT_PROFILE]
+            if not names:
+                self._sync_light_btn()
+                return False
+            target = back if back in names else names[0]
+        was_running = self.proc.state() != QProcess.NotRunning
+        if was_running:
+            self.stop_server(blocking=True)
+        self.profile_combo.setCurrentText(target)      # guarda el actual y carga el otro
+        if was_running:
+            self.start_server()
+        model = Path(self.model_combo.currentData() or "").name
+        self.statusBar().showMessage(
+            (f"Perfil Ligero: {model}, {self.ctx_spin.value() // 1024}K de contexto."
+             if on else f"De vuelta al perfil {target}.")
+            + (" Reiniciando el servidor…" if was_running else ""), 6000)
+        return True
 
     def _save_profile(self):
         if not self.current_profile:
@@ -691,6 +773,7 @@ class MainWindow(QMainWindow):
         self.start_btn.setText("■ Parar" if running else "▶ Arrancar")
         self.params_box.setEnabled(not running)
         self.profile_combo.setEnabled(not running)
+        self.light_btn.setEnabled(state != LOADING)
         self.dl_btn.setEnabled(not running)
         self.web_btn.setEnabled(state == READY)
         self.api_btn.setEnabled(state == READY)

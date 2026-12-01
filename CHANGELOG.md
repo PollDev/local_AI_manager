@@ -2,6 +2,13 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.31
+- **Perfil Ligero** (botón **🪶 Ligero** junto al perfil, en Servidor, y en la cabecera del asistente de Blender): para tener el asistente abierto junto a Blender con la VRAM que queda.
+  - Cambia a un perfil *Ligero* con el mejor modelo pequeño de la carpeta de modelos (el de más parámetros sin pasar de 5B, según el nombre; un MoE cuenta por el total), 8K de contexto, GPU en Auto y sin razonamiento. El puerto es el del perfil de antes.
+  - Si el servidor está en marcha, lo para y lo arranca con el perfil nuevo. Volver a pulsar vuelve al perfil de antes (y reinicia igual).
+  - El perfil se crea la primera vez; después se ajusta como cualquier otro y se recuerda. Si su modelo ya no está, elige otro. Sin ningún modelo pequeño, ofrece abrir Descargas (Nemotron 3 Nano 4B o Qwen3.5 4B).
+  - Los dos botones y el desplegable de perfiles van sincronizados. Mientras carga un modelo no se cambia.
+
 ### 1.30
 - **OCR con visión** (herramienta `ocr` del asistente de archivos, solo con la visión activa): lee el texto de una imagen (foto de un documento, ticket, captura) o de las páginas de un **PDF escaneado**.
   - PDF: hasta 10 páginas por llamada (`start_page`/`end_page`), con avance en el chat («Leyendo con visión… página 3 (3/10)») y **Detener**. Si quedan páginas, dice desde cuál seguir.

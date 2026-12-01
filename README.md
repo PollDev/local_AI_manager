@@ -42,6 +42,7 @@ Tener un asistente de IA propio, privado y local que:
 - Arranca y para `llama-server` (llama.cpp) como proceso hijo de la app: no queda nada en segundo plano al cerrarla.
 - Selección de modelo `.gguf` desde la carpeta de modelos (detecta modelos partidos e ignora `mmproj`).
 - **Perfiles** (uno por equipo, p. ej. sobremesa y portátil) con modelo, capas en GPU, contexto, puerto y razonamiento. Se elige el perfil automáticamente por `hostname`.
+- **🪶 Ligero** (botón junto al perfil y en el asistente de Blender): cambia al perfil *Ligero*, con el mejor modelo pequeño que tengas (el de más parámetros sin pasar de 5B, según el nombre; si el nombre no lo dice, el archivo más grande que no pase de 4 GB), **8K de contexto, GPU en Auto** (llama.cpp usa la VRAM que deja Blender) y sin razonamiento. Si el servidor está en marcha, lo reinicia con él. Volver a pulsarlo vuelve al perfil de antes. El perfil se crea la primera vez y después se ajusta como cualquier otro; si su modelo desaparece, elige otro. Si no tienes ningún modelo pequeño, ofrece abrir Descargas.
 - Capas en GPU con opción **Auto**: llama.cpp las ajusta según la VRAM libre.
 - Estado del servidor (Parado / Cargando / Listo / Error), consultando `/health`.
 - Monitor de **VRAM** con `nvidia-smi`.
@@ -169,7 +170,7 @@ Tener un asistente de IA propio, privado y local que:
 - Respuestas en *streaming* (SSE), con vuelta automática al modo normal si el servidor no lo admite. **La respuesta se ve según llega**: un bloque «en curso» con cursor ▍, el razonamiento atenuado (`reasoning_content` o `<think>`) y la herramienta que va a usar en cuanto la elige («🔧 list_dir…»). Al terminar se sustituye por el mensaje normal y queda «💭 Ha razonado N s». Se actualiza como mucho cada 50 ms y solo baja el scroll si estabas abajo del todo. Detener a mitad no ejecuta la herramienta que se estaba pidiendo.
 
 ### Pestaña Asistente de Blender
-- **Cabecera**: estado de Blender (versión, «🛡 aislado» o «⚠ sin aislar», archivo, modo y objeto activo), modo **Propuestas / 🤖 Autónomo**, casilla **🛡 Aislar** y los botones **Abrir Blender**, **Abrir .blend…** (si el archivo está fuera de las carpetas de trabajo y Blender va aislado, ofrece añadir su carpeta), **Instalar en Blender**, **Mi contexto…** (abre `contexto_blender.md`: cómo trabajas en Blender, cómo empiezan tus scripts, cómo nombras huesos y objetos y reglas para el asistente) y ⚙ (ejecutable).
+- **Cabecera**: estado de Blender (versión, «🛡 aislado» o «⚠ sin aislar», archivo, modo y objeto activo), modo **Propuestas / 🤖 Autónomo**, casilla **🛡 Aislar** y los botones **Abrir Blender**, **Abrir .blend…** (si el archivo está fuera de las carpetas de trabajo y Blender va aislado, ofrece añadir su carpeta), **Instalar en Blender**, **Mi contexto…** (abre `contexto_blender.md`: cómo trabajas en Blender, cómo empiezan tus scripts, cómo nombras huesos y objetos y reglas para el asistente) ⚙ (ejecutable) y **🪶 Ligero** (el mismo que en Servidor: un modelo pequeño para que quepa junto a Blender).
 - **Carpetas de trabajo propias** (`blender.work_dirs` en la configuración), independientes de las del asistente de archivos: son los `.blend` que puede buscar, abrir y consultar, y las únicas carpetas donde Blender aislado puede guardar.
 - **Abajo, dos pestañas**: **Plan** (lo que espera tu aprobación, con «Restauración…» para abrir la carpeta de puntos de restauración; «Deshacer último» no aparece porque en Blender se deshace con Ctrl+Z) y **Actividad**: cada script del modo autónomo con su hora y ✓, ✗ o ⛔ (bloqueado por la vigilancia). Doble clic muestra el código, la salida y el error.
 
@@ -474,7 +475,7 @@ Argumentos con los que se lanza `llama-server`:
 Modelos:
 - **Nemotron Nano 9B v2 Q4_K_M** (~6,1 GB): el recomendado para 8 GB. Necesita `-np 1` para caber junto al escritorio.
 - **Nemotron Nano 9B v2 IQ4_XS** (~5 GB): ahorra ~1 GB con una pérdida mínima de calidad.
-- **Nemotron 3 Nano 4B Q4_K_M** (~2,6 GB): para GPU de 6 GB o para tenerlo abierto junto a Blender. Es menos fiable usando herramientas y editando.
+- **Nemotron 3 Nano 4B Q4_K_M** (~2,6 GB): para GPU de 6 GB o para tenerlo abierto junto a Blender (botón **🪶 Ligero**). Es menos fiable usando herramientas y editando.
 - **Nemotron 3 Nano 30B-A3B** (~23 GB): opción avanzada repartida entre VRAM y RAM con `--n-cpu-moe`.
 
 Modelos Qwen (catálogo desde la 1.3):
@@ -525,7 +526,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 685 + 24 con `bpy` + 1 con un navegador de verdad):**
+**Pruebas automáticas (`pytest`, 692 + 24 con `bpy` + 1 con un navegador de verdad):**
 - Carpetas y dictado: listado con carpetas y archivos por separado, solo carpetas, solo archivos, búsqueda de carpetas, símbolos dichos, nombres parecidos, `propose_mkdir` con una carpeta casi igual (y `force`), mover a una carpeta que no existe, «barra baja», «guion bajo» y «punto patch» en el dictado, resumen de resultados antiguos con los totales y sin resumir dos veces. Reproduce una conversación real que salió mal.
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual; permisos corregidos (carpeta sin permiso de entrada, archivo setuid).
@@ -537,6 +538,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Descargas desde Hugging Face y ModelScope simulados, aviso de hashes distintos entre fuentes, repo inexistente, añadir por URL, URL directa con y sin SHA-256, URL que devuelve HTML, importar (archivo no GGUF, modelo partido incompleto, duplicados).
 - Cuantizaciones: detección por nombre de archivo (Q4_0, UD-Q4_K_XL, IQ4_XS, MXFP4, partidos…), patrón que no mezcla `Q4_K_M` con `UD-Q4_K_M`, preselección según la VRAM, añadir eligiendo de la lista y «Elegir…» en una fila sin archivos (también del catálogo).
 - Args extra por modelo: migración desde el perfil, cambio de modelo, recarga de la lista y borrado.
+- Perfil Ligero: parámetros por el nombre (MoE por el total, decimales, sin tamaño), elegir el mejor modelo pequeño (y por tamaño de archivo), valores del perfil; en la ventana: sin modelo pequeño ofrece Descargas, entrar desde el asistente de Blender y salir (botones sincronizados, valores ajustados que se recuerdan, perfil al que se vuelve), reinicio del servidor si estaba en marcha, nada mientras carga y perfil reparado si su modelo desaparece.
 - Muestreo: valores por familia y modo, «Args extra» que sustituyen valores, petición con `enable_thinking` explícito.
 - Imágenes: nombres de color, temperatura (cálida, fría, mixta, neutra y fondo gris con color), porcentajes, PNG/JPG/WebP, JPEG de 1600 px reducido al leer, imagen corrupta, archivo que no es imagen, fuera de las carpetas, enlace a una imagen de fuera, filtro por patrón, ordenar en carpetas y aplicar (carpeta ya existente, nombre con `/`), `propose_move_files` con elementos no válidos.
 - Visión: etiquetas (repetidas, tildes, «otros», límites), interpretación de la respuesta (inyección, sin JSON), elección del `mmproj`, argumentos `--mmproj`/`--no-mmproj-offload` y prioridad de *Args extra*, herramientas ocultas sin visión, contra un `llama-server` simulado: clasificar, caché al ordenar, nombres de carpeta y `otro`, servidor sin `response_format`, modelo sin visión, descripción, Detener y avance, enlace que sale de la carpeta; fila *Visión* de la ventana (por modelo) y descarga con «＋ Visión» y borrado.
@@ -594,7 +596,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.30** (OCR con visión: leer PDF escaneados e imágenes con texto).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.31** (perfil Ligero para usar el asistente junto a Blender).
 
 ## Desarrollo y versiones
 
@@ -634,7 +636,7 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [x] Batería de pruebas automatizadas (`pytest`).
 - [x] Repositorio git, versionado y changelog.
 - [ ] Empaquetado (`.deb` o AppImage) y actualización desde la propia app.
-- [ ] Perfil "Ligero" (4B) para usar el asistente junto a Blender.
+- [x] Perfil "Ligero" (4B) para usar el asistente junto a Blender.
 - [ ] Verificar ModelScope real y, si hace falta, ajustar el formato de su API.
 - [ ] Firmas: comprobar los GGUF con la firma del creador cuando la publique (hoy solo SHA-256).
 - [x] Más herramientas: renombrado y orden por fecha EXIF o del vídeo, duplicados por hash.

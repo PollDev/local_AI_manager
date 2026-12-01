@@ -196,6 +196,45 @@ DEFAULT_CONFIG = {
 
 SPLIT_RE = re.compile(r"-(\d{5})-of-\d{5}\.gguf$")
 
+# Perfil «Ligero»: un modelo pequeño y poco contexto para tener el asistente abierto junto a
+# Blender (o un juego) con la VRAM que dejan libre.
+LIGHT_PROFILE = "Ligero"
+LIGHT_CTX = 8192
+LIGHT_MAX_PARAMS = 5.0          # miles de millones de parámetros (4B sí, 8B/9B no)
+LIGHT_MAX_BYTES = 4 * 1024 ** 3  # sin el tamaño en el nombre, lo que ocupe el archivo
+_PARAMS_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)[bB](?![A-Za-z0-9])")
+
+
+def model_params(name: str) -> float | None:
+    """Miles de millones de parámetros según el nombre («Qwen3.5-4B» → 4.0). En un MoE
+    («30B-A3B») cuenta el total, que es lo que ocupa."""
+    found = [float(m) for m in _PARAMS_RE.findall(Path(name).name)]
+    return max(found) if found else None
+
+
+def pick_light_model(models: list[Path]) -> Path | None:
+    """El mejor modelo pequeño: el de más parámetros sin pasar de LIGHT_MAX_PARAMS (si no
+    lo dice el nombre, el archivo más grande que no pase de LIGHT_MAX_BYTES)."""
+    best, best_key = None, None
+    for p in models:
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        n = model_params(p.name)
+        if (n is not None and n > LIGHT_MAX_PARAMS) or size > LIGHT_MAX_BYTES:
+            continue
+        key = (n or 0, size)
+        if best_key is None or key > best_key:
+            best, best_key = p, key
+    return best
+
+
+def light_profile(model: str, base: dict | None = None) -> dict:
+    """Perfil Ligero: GPU en Auto (llama.cpp usa la VRAM que quede), 8K y sin razonar."""
+    return dict(DEFAULT_PROFILE, model=model, ngl=-1, ctx=LIGHT_CTX, reasoning=False,
+                port=int((base or {}).get("port", DEFAULT_PROFILE["port"])))
+
 
 def expand(p: str) -> str:
     return os.path.expanduser(os.path.expandvars(p or ""))

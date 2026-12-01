@@ -1054,8 +1054,17 @@ class AssistantTab(QWidget):
         ctx.clicked.connect(lambda: self._edit_context(blender=True))
         path_btn = QPushButton("⚙", maximumWidth=30, toolTip="Elegir el ejecutable de Blender")
         path_btn.clicked.connect(self._choose_blender)
+        self.light_btn = QPushButton("🪶 Ligero", checkable=True, toolTip=(
+            "Perfil Ligero: un modelo pequeño (4B), 8K de contexto y GPU en Auto, para que "
+            "quepa junto a Blender. Reinicia el servidor si está en marcha. Vuelve a pulsarlo "
+            "para volver a tu perfil."))
+        if hasattr(self.win, "set_light"):
+            self.light_btn.clicked.connect(self.win.set_light)
+            self.win.lightChanged.connect(self._on_light_changed)
         for w in (self.blender_open_btn, open_file, self.blender_install_btn):
             btns.addWidget(w)
+        btns.addSpacing(12)
+        btns.addWidget(self.light_btn)
         btns.addStretch()
         btns.addWidget(ctx)
         btns.addWidget(path_btn)
@@ -1063,6 +1072,11 @@ class AssistantTab(QWidget):
         self._refresh_work_label()
         self.blender_label.setText("<span style='color:#888'>● comprobando…</span>")
         return box
+
+    def _on_light_changed(self, on: bool):
+        self.light_btn.blockSignals(True)
+        self.light_btn.setChecked(on)
+        self.light_btn.blockSignals(False)
 
     # carpetas de trabajo (las del asistente de Blender, aparte de las de archivos)
     def _work_dirs(self) -> list[str]:
