@@ -21,6 +21,9 @@ YouTube Music», «pausa la música», «sube el volumen», «cierra la calculad
   pestaña de Gmail», «cierra esta pestaña», «¿qué pestañas tengo?»), va a la pestaña de un
   sitio si ya está abierta y, en YouTube y YouTube Music, sube o baja el volumen del vídeo,
   da «me gusta», dice qué suena y busca y pone lo que se le pida en su propia pestaña.
+- Escribir en otra app: «abre el editor de texto» y luego «escribe dentro: hola», «en la
+  calculadora escribe 1955 por 3», «pulsa intro». Con xdotool (X11): trae la ventana al
+  frente y teclea. Nunca en una terminal (podría ejecutar órdenes).
 - Las webs se abren en el navegador por defecto (xdg-settings). Si ya está abierto, la
   página sale en una pestaña nueva de su ventana (así funcionan Chromium, Brave y
   Firefox al recibir una URL) y se trae la ventana al frente.
@@ -32,6 +35,7 @@ import configparser
 import dataclasses
 import datetime as dt
 import difflib
+import gettext
 import json
 import os
 import re
@@ -307,13 +311,66 @@ def desktop_dirs() -> list[Path]:
     return out
 
 
+LOCALE_DIRS = ["/usr/share/locale", "/usr/share/locale-langpack"]
+_GT_CACHE: dict = {}
+
+
+def _languages() -> list[str]:
+    out = []
+    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        for part in (os.environ.get(var) or "").split(":"):
+            lang = part.split(".")[0]
+            if lang and lang not in ("C", "POSIX") and lang not in out:
+                out.append(lang)
+    for lang in ("es_ES", "es"):                 # la app habla español
+        if lang not in out:
+            out.append(lang)
+    return out
+
+
+def _translator(domain: str):
+    """Traducciones de un .desktop que no las lleva dentro (X-Ubuntu-Gettext-Domain,
+    X-GNOME-Gettext-Domain): en Mint y Ubuntu muchas apps las tienen en los .mo."""
+    if domain not in _GT_CACHE:
+        tr = None
+        for d in LOCALE_DIRS:
+            try:
+                tr = gettext.translation(domain, localedir=d, languages=_languages())
+                break
+            except (OSError, ValueError):
+                continue
+        _GT_CACHE[domain] = tr
+    return _GT_CACHE[domain]
+
+
 def _locale_values(sec, key: str) -> list[str]:
     vals = []
-    for k in (f"{key}[es_ES]", f"{key}[es]", key):
+    for k in (f"{key}[es_ES]", f"{key}[es]"):
         v = sec.get(k)
         if v and v not in vals:
             vals.append(v)
+    base = sec.get(key)
+    domain = (sec.get("X-Ubuntu-Gettext-Domain") or sec.get("X-GNOME-Gettext-Domain") or
+              sec.get("X-Debian-Gettext-Domain") or "")
+    if base and domain:
+        tr = _translator(domain)
+        v = tr.gettext(base) if tr else base
+        if v and v not in vals:
+            vals.append(v)
+    if base and base not in vals:
+        vals.append(base)
     return vals
+
+
+# nombres en español de apps que a veces solo traen el inglés
+ES_ALIASES = {"calculadora": "calculator", "editor de texto": "text editor",
+              "editor de textos": "text editor", "archivos": "files",
+              "configuracion": "settings", "ajustes": "settings",
+              "monitor del sistema": "system monitor", "capturas de pantalla": "screenshot",
+              "visor de imagenes": "image viewer", "reproductor de video": "video player",
+              "reproductor de musica": "music player", "calendario": "calendar",
+              "reloj": "clock", "tiempo": "weather", "mapa de caracteres": "character map",
+              "gestor de actualizaciones": "update manager", "camara": "camera"}
 
 
 def parse_desktop(path: Path, app_id: str) -> App | None:
@@ -402,6 +459,13 @@ class AppIndex:
 
 
 def score_app(query: str, app: App) -> int:
+    en = ES_ALIASES.get(normalize(query))
+    if en:                                       # «calculadora» también como «calculator»
+        return max(_score_app(query, app), _score_app(en, app))
+    return _score_app(query, app)
+
+
+def _score_app(query: str, app: App) -> int:
     q = tokens(query)
     if not q:
         return 0
@@ -528,6 +592,7 @@ class Action:
     seconds: int = 0            # timer: duración (0 = a una hora: `due`)
     due: float = 0.0            # timer a una hora (epoch)
     value: int = 0              # player: volumen pedido (volume_set) o cuánto subir/bajar
+    keys: tuple = ()            # type: teclas después del texto («y pulsa intro»)
     play: bool = False          # search: poner el primer resultado (no solo buscar)
     voice: bool = False         # se pidió hablando (el aviso se dirá en voz alta)
 
@@ -539,6 +604,7 @@ class Action:
                 "open_folder": f"abrir la carpeta {self.label}",
                 "timer": f"poner {self.label}", "timers": f"temporizadores: {self.target}",
                 "tab": f"pestañas: {self.target}", "player": f"reproductor: {self.target}",
+                "type": f"escribir en {self.label or 'la ventana'}",
                 "reply": self.label}.get(self.kind, self.kind)
 
 
@@ -725,6 +791,24 @@ SITE_NAMES = {"youtube_music": "YouTube Music", "youtube": "YouTube"}
 def obj_site(word: str) -> str:
     return {"youtube music": "youtube_music", "youtube": "youtube"}.get(word, "")
 
+# escribir en otra app
+TYPE_VERB_RE = re.compile(r"\b(?:escr[ií]be(?:me|lo|la)?|escriba|escribas|teclea(?:me)?|tecléa(?:me)?)\b"
+                          r"[\s,:;]*", re.I)
+TYPE_HERE_RE = re.compile(r"^(?:ah[ií]\s+|all[ií]\s+)?(?:dentro|ah[ií]|all[ií]|en él|en ella)"
+                          r"(?:\s+de\s+(?:la|el)\s+[^,:;]+?)?[\s,:;]+", re.I)
+TYPE_IN_PREFIX_RE = re.compile(r"^(?:en|dentro de)\s+(?:la|el)?\s*(.+?)$")
+KEY_NAMES = {"intro": "Return", "enter": "Return", "escape": "Escape", "esc": "Escape",
+             "tabulador": "Tab", "tab": "Tab", "retroceso": "BackSpace", "borrar": "BackSpace",
+             "suprimir": "Delete", "espacio": "space", "igual": "equal"}
+KEY_RE = re.compile(r"^(?:pulsa|presiona|dale a|dale al|aprieta|toca)\s+(?:la tecla\s+)?"
+                    r"(?:el\s+|la\s+)?(" + "|".join(KEY_NAMES) + r")(?:\s+(?:en|dentro de)\s+"
+                    r"(?:la|el)\s+(.+))?$")
+TYPE_ENTER_RE = re.compile(r"[\s,]+y\s+(?:pulsa|presiona|dale a|dale al)\s+(?:la tecla\s+)?"
+                           r"(?:el\s+)?(intro|enter|igual)\.?$", re.I)
+CALC_WORDS = [(r"\s+(?:multiplicado\s+)?por\s+", "*"), (r"\s+x\s+", "*"),
+              (r"\s+(?:dividido\s+)?entre\s+", "/"), (r"\s+m[aá]s\s+", "+"),
+              (r"\s+menos\s+", "-"), (r"(\d),(\d)", r"\1.\2")]
+
 
 # ============================================================ memoria
 REPEAT_RE = re.compile(r"^(?:otra vez|otra|otro|de nuevo|repite(?:lo)?|repitelo|una vez mas|"
@@ -825,6 +909,8 @@ def action_json(a: Action, result: str) -> dict:
         target = a.label
     elif a.kind == "media":
         target = a.target
+    elif a.kind == "type":
+        target = a.label
     elif a.kind == "player" and a.target == "volume_set":
         target = str(a.value)
     elif a.kind == "search" and a.play:
@@ -1089,6 +1175,59 @@ class CommandEngine:
             return Action("tab", target="focus", query=m.group(1) or m.group(2))
         return None
 
+    def _type_rule(self, raw: str, t: str) -> Action | None:
+        """«Dentro de la calculadora, escribe 1955», «escribe dentro: hola», «escribe hola
+        en el editor de texto», «escribe 1955 y pulsa intro». El texto, tal como se dictó."""
+        m = KEY_RE.match(t)
+        if m:
+            target = strip_articles(m.group(2) or "")
+            return Action("type", keys=(KEY_NAMES[m.group(1)],),
+                          label=target, explicit=bool(target))
+        m = TYPE_VERB_RE.search(raw)
+        if not m:
+            return None
+        before = clean_command(raw[:m.start()])
+        if before and not TYPE_IN_PREFIX_RE.match(before):
+            return None                            # el verbo no va al principio: no es esto
+        target = TYPE_IN_PREFIX_RE.match(before).group(1).strip() if before else ""
+        if target and not self._typing_app(target):
+            return None                            # «en la playa escribe…»: no es una app
+        text = raw[m.end():].strip()
+        here = TYPE_HERE_RE.match(text)
+        if here:                                   # «escribe dentro: …» → la de antes
+            text = text[here.end():]
+        if not target:                             # «escribe hola en el editor de texto»
+            mm = re.search(r"\s+(?:en|dentro de)\s+(?:la|el)\s+([\w\s]{3,40}?)[.!]?$", text)
+            if mm and self._typing_app(mm.group(1)):
+                target, text = mm.group(1), text[:mm.start()]
+            mm = re.match(r"(?:en|dentro de)\s+(?:la|el)\s+([^,:;]{3,40}?)\s*[,:;]\s*(.+)$", text)
+            if mm:                                 # «escribe en la X: …»: X tiene que ser una app
+                if not self._typing_app(mm.group(1)):
+                    return Action("reply", label=f"No encuentro la app «{mm.group(1)}».")
+                target, text = mm.group(1), mm.group(2)
+        keys = ()
+        mk = TYPE_ENTER_RE.search(text)
+        if mk:
+            keys = (KEY_NAMES[normalize(mk.group(1))],)
+            text = text[:mk.start()]
+        text = text.strip().strip("«»\"'").strip()
+        text = re.sub(r"[.]$", "", text).strip()   # el punto final del dictado
+        if not text:
+            return None
+        target = strip_articles(normalize(target)) if target else ""
+        # explícito si se dice dónde; si no, en los asistentes no se coge («escribe un
+        # script que…» es para el asistente)
+        return Action("type", query=text[:500], label=target, keys=keys,
+                      explicit=bool(target or here))
+
+    def _typing_app(self, name: str) -> App | None:
+        name = strip_articles(normalize(name))
+        role = self.role_for(name)
+        if role:
+            return self.default_app(role)
+        app, score = self.index.match(name)
+        return app if app and score >= 80 else None
+
     # --------------------------------------------------------- reglas
     def plan(self, text: str) -> Action | None:
         """Camino rápido, sin modelo. None si no es (claramente) una orden."""
@@ -1107,6 +1246,9 @@ class CommandEngine:
         if m:
             return self._timer(m.group(2), raw, reminder=m.group(1) != "despiertame")
         a = self._timers_query(t)
+        if a:
+            return a
+        a = self._type_rule(raw, t)
         if a:
             return a
         a = self._browser_rule(t)
@@ -1265,7 +1407,7 @@ class CommandEngine:
             "action": {"type": "string", "enum": ["open_app", "open_site", "search", "media",
                                                   "volume", "close_app", "open_folder",
                                                   "timer", "timers", "play", "player", "tab",
-                                                  "none"]},
+                                                  "type", "none"]},
             "target": {"type": "string"},
             "query": {"type": "string"},
             "reply": {"type": "string"}},
@@ -1294,6 +1436,10 @@ class CommandEngine:
             "tengo delante) | focus (ir a una) | play (ir a una y ponerla a reproducir) | "
             "close | close_all; query = cuál, con las palabras del título que diga («gmail», "
             "«la de youtube», «el tutorial de rigging»; vacío = la actual).\n"
+            "- type: escribir texto dentro de una app abierta (calculadora, editor de "
+            "texto…). target = nombre EXACTO de la app de la lista, o vacío para la última "
+            "que se abrió; query = el texto tal cual, sin «escribe». Para pulsar intro al "
+            "final, añade «⏎» al final de query.\n"
             "- media: seguir o parar lo que ya está puesto. target = play | pause | toggle | "
             "next | previous | restart (la canción desde el principio). query = youtube_music "
             "o youtube si dice dónde (la pestaña), si no vacío. «Sigue», «continúa», «dale "
@@ -1329,6 +1475,10 @@ class CommandEngine:
             "\"query\":\"Queen\"}\n"
             "«¿qué canción es?» → {\"action\":\"player\",\"target\":\"now_playing\","
             "\"query\":\"\"}\n"
+            "«en la calculadora escribe 1955» → {\"action\":\"type\",\"target\":\"Calculadora\","
+            "\"query\":\"1955\"}\n"
+            "«escribe dentro que mañana llamo» → {\"action\":\"type\",\"target\":\"\","
+            "\"query\":\"que mañana llamo\"}\n"
             "«dime qué pestaña tengo abierta» → {\"action\":\"tab\",\"target\":\"current\","
             "\"query\":\"\"}\n"
             "«ponme a reproducir la pestaña del vídeo de recetas» → {\"action\":\"tab\","
@@ -1457,6 +1607,21 @@ class CommandEngine:
             return Action("tab", target=target, query=query[:100], source="model")
         if kind == "timers" and target in ("list", "cancel", "cancel_all"):
             return Action("timers", target=target, query=query[:100], source="model")
+        if kind == "type":
+            text = str(d.get("query", "")).strip()[:500]
+            keys = ()
+            if text.endswith("⏎"):
+                text, keys = text[:-1].rstrip(), ("Return",)
+            if not text and not keys:
+                return no
+            label = ""
+            if target:
+                app = self._typing_app(target)
+                if not app:
+                    return Action("reply", label=f"No encuentro la app «{target}».",
+                                  source="model")
+                label = normalize(app.name)
+            return Action("type", query=text, keys=keys, label=label, source="model")
         if kind == "media" and target in ("play", "pause", "toggle", "next", "previous",
                                           "restart"):
             return Action("media", target=target, source="model",
@@ -1524,6 +1689,8 @@ class CommandEngine:
             return self.player(a)
         if a.kind == "tab":
             return self.tab(a)
+        if a.kind == "type":
+            return self.type_text(a)
         if a.kind == "media":
             return self.media(a.target, a.query)
         if a.kind == "volume":
@@ -1549,6 +1716,71 @@ class CommandEngine:
         if a.kind == "timers":
             return self.timers_action(a)
         return Result(False, "Orden desconocida.")
+
+    # --------------------------------------------------------- escribir en otra app
+    def _is_terminal(self, app: App | None, win: Window | None) -> bool:
+        if app and (app.terminal or app == self.default_app("terminal")):
+            return True
+        names = " ".join([app.name if app else "", app.exec_name() if app else "",
+                          win.wm_class if win else ""]).lower()
+        return bool(re.search(r"terminal|konsole|xterm|kitty|alacritty|tilix|terminator|"
+                              r"guake|wezterm|foot|urxvt", names))
+
+    def type_text(self, a: Action) -> Result:
+        if os.environ.get("XDG_SESSION_TYPE", "x11") == "wayland":
+            return Result(False, "Escribir en otras apps solo funciona en X11 (en Wayland "
+                                 "xdotool no puede).")
+        if not self.runner.which("xdotool"):
+            return Result(False, "Para escribir en otras apps hace falta xdotool "
+                                 "(sudo apt install xdotool).")
+        wins = self.windows()
+        if wins is None:
+            return Result(False, "Para escribir en otras apps hace falta wmctrl "
+                                 "(sudo apt install wmctrl).")
+        app = None
+        if a.label:
+            app = self._typing_app(a.label)
+            if not app:
+                return Result(False, f"No encuentro la app «{a.label}».")
+        else:
+            app = self.memory.last_app()
+        win = None
+        if app:
+            mine = self.app_windows(app, wins)
+            if not mine:
+                return Result(False, f"{app.name} no tiene ninguna ventana abierta: ábrela "
+                                     "primero («abre …»).")
+            win = mine[-1]
+        else:
+            rc, out = self.runner.run(["xdotool", "getactivewindow", "getwindowpid"])
+            if rc != 0 or not out.strip() or out.strip().split()[-1] == str(os.getpid()):
+                return Result(False, "¿Dónde lo escribo? Dime la app («escribe en el editor "
+                                     "de texto: …») o ábrela antes.")
+            rc, wid = self.runner.run(["xdotool", "getactivewindow"])
+            win = Window(hex(int(wid.strip() or 0)), "", "")
+        if self._is_terminal(app, win):
+            return Result(False, "En una terminal no escribo: lo que escriba podría "
+                                 "ejecutarse como una orden.")
+        text = a.query
+        if app and "calcul" in normalize(app.name + " " + " ".join(app.names)).replace(" ", ""):
+            for rx, rep_ in CALC_WORDS:               # «1955 por 3» → 1955*3
+                text = re.sub(rx, rep_, text, flags=re.I)
+        cmd = ["xdotool", "windowactivate", "--sync", win.id]
+        if text:                                  # «--»: lo que venga después es texto
+            cmd += ["type", "--delay", "12" if text.isascii() else "40", "--", text]
+        rc, out = self.runner.run(cmd, timeout=20)
+        if rc == 0 and a.keys:                    # aparte: tras «type --» todo sería texto
+            rc, out = self.runner.run(["xdotool", "key", "--clearmodifiers", *a.keys])
+        if rc != 0:
+            return Result(False, f"xdotool: {out.strip()[:120]}")
+        where = app.name if app else "la ventana activa"
+        if not text:
+            names = {}
+            for k, v in KEY_NAMES.items():
+                names.setdefault(v, k)
+            return Result(True, f"Pulsado {names.get(a.keys[0], a.keys[0])} en {where}.")
+        return Result(True, f"Escrito en {where}: «{_short(text, 60)}»" +
+                      (" y pulsado intro." if "Return" in a.keys else "."))
 
     # --------------------------------------------------------- carpetas
     def open_folder(self, path: str, label: str) -> Result:

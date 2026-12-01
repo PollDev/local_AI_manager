@@ -37,7 +37,8 @@ from nm_timers import TimerStore, fmt_left
 
 
 TOOLS_HINT = {"wmctrl": "traer ventanas al frente y cerrarlas",
-              "playerctl": "pausar, reanudar y cambiar de canción"}
+              "playerctl": "pausar, reanudar y cambiar de canción",
+              "xdotool": "escribir dentro de otras apps"}
 
 
 def timers_path():

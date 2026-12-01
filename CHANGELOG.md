@@ -2,6 +2,19 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.28
+- **Escribir dentro de otras apps** (X11, `xdotool`): «abre el editor de texto» y luego «escribe dentro: Hola, ¿qué tal?», «en la calculadora escribe 1955 por 3 y pulsa intro», «escribe en el editor de texto: …», «escribe hola en el editor de texto».
+  - Trae la ventana al frente (`xdotool windowactivate --sync`) y teclea el texto tal como se dictó: tildes, signos y mayúsculas, sin el punto final del dictado.
+  - Dónde: la app que se diga; si no, la última que se abrió; si no, la ventana activa, salvo que sea Local AI Manager (entonces pregunta).
+  - En la calculadora, «por», «entre», «más» y «menos» se escriben `*`, `/`, `+` y `-`.
+  - **Teclas**: «pulsa intro», «dale al igual en la calculadora», «pulsa escape», «retroceso», «tabulador», «suprimir», «espacio».
+  - **Nunca en una terminal**: se niega aunque se pida (lo escrito podría ejecutarse).
+  - En los asistentes, «escribe …» sin decir dónde va al asistente; con la app o «dentro», se escribe.
+  - Con tildes o signos se teclea a 40 ms por carácter (a 12 ms se perdían algunos).
+  - El modelo tiene la acción `type` (app y texto, «⏎» al final para pulsar intro).
+- **Nombres de las apps en español**: se leen también de las traducciones del sistema (`X-Ubuntu-Gettext-Domain`, `X-GNOME-Gettext-Domain`), que es donde las tienen muchas apps de Mint y Ubuntu. Antes «abre la calculadora» no encontraba «Calculator» y lo tenía que adivinar el modelo («Abriendo Calculator»). Además, las apps más comunes se encuentran por su nombre en español aunque solo traigan el inglés.
+- `xdotool` se añade a las herramientas opcionales del instalador y a los avisos de la pestaña Órdenes.
+
 ### 1.27.3
 - **¿Qué pestaña tengo abierta?**: «dime qué pestaña tengo abierta en Brave ahora mismo», «¿en qué pestaña estoy?» dicen la que tienes delante (y cuántas hay). «¿Qué pestañas tengo abiertas en Brave?» también acepta «en Brave», «ahora mismo», «dime…».
 - **Poner a reproducir una pestaña**: «ponme a reproducir la pestaña de …», «reproduce la pestaña de …», «ve a las pestañas de Brave y ponme la pestaña a reproducir de …»: va a ella, le da al play y pausa lo demás que esté sonando. Si no es de YouTube ni de YouTube Music, solo la pone delante y lo dice.

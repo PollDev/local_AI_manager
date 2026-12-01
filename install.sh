@@ -170,7 +170,7 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
         for p in "${left[@]}"; do echo "    $p"; done
     fi
     echo "  Paquetes de sistema que pudo instalar (no se tocan): libxcb-cursor0, wmctrl,"
-    echo "  playerctl, bubblewrap, python3-venv."
+    echo "  playerctl, xdotool, bubblewrap, python3-venv."
 }
 
 case "${1:-}" in
@@ -246,17 +246,18 @@ fi
 
 echo "→ Comprobando herramientas de las órdenes rápidas (opcionales)…"
 missing_cmd=()
-for t in wmctrl playerctl; do
+for t in wmctrl playerctl xdotool; do
     command -v "$t" >/dev/null 2>&1 || missing_cmd+=("$t")
 done
 if [ ${#missing_cmd[@]} -gt 0 ]; then
     echo "  Faltan: ${missing_cmd[*]} (wmctrl: traer ventanas al frente y cerrarlas;"
-    echo "  playerctl: pausar y cambiar de canción). Lo demás funciona sin ellas."
+    echo "  playerctl: pausar y cambiar de canción; xdotool: escribir dentro de otras apps)."
+    echo "  Lo demás funciona sin ellas."
     if ask "¿Instalarlas ahora con sudo apt?"; then
         sudo apt install -y "${missing_cmd[@]}" || echo "  ⚠ No se han podido instalar."
     fi
 else
-    echo "  ✓ wmctrl y playerctl"
+    echo "  ✓ wmctrl, playerctl y xdotool"
 fi
 
 echo "→ Comprobando dependencias de voz (opcionales)…"
