@@ -1,7 +1,8 @@
 """
 Ayudas de `install.sh --uninstall` que necesitan Python: quitar el puente de Blender
 (de las preferencias y sus archivos), los atajos de Cinnamon que lanzan la app y el
-registro de la extensión en los navegadores. Sin Qt.
+registro de la extensión en los navegadores; y decir qué paquetes de sistema se pueden
+quitar (los que instaló el instalador y los que usa la app). Sin Qt.
 
 Se usa desde el instalador con el Python del sistema (el entorno virtual se borra
 después), así que solo depende de la biblioteca estándar y de nm_common / nm_blender.
@@ -11,6 +12,7 @@ después), así que solo depende de la biblioteca estándar y de nm_common / nm_
 """
 import ast
 import glob
+import os
 import shutil
 import subprocess
 import sys
@@ -168,11 +170,114 @@ def remove_shortcuts(dump: str) -> list[str]:
     return lines
 
 
+# ------------------------------------------------------------------ paquetes de sistema
+# Paquetes de apt que usa la app y para qué. Las librerías de Python (PySide6, la voz…)
+# no están aquí: van en el entorno virtual propio y se quitan con el programa.
+SYSTEM_PACKAGES = {
+    "libxcb-cursor0": "Qt la necesita para abrir ventanas en X11",
+    "wmctrl": "traer ventanas al frente y cerrarlas (Órdenes)",
+    "playerctl": "pausar y cambiar de canción (Órdenes)",
+    "xdotool": "escribir dentro de otras apps (Órdenes)",
+    "bubblewrap": "abrir Blender aislado",
+    "python3-venv": "crear el entorno virtual de la app",
+}
+# el venv del Python con el que se creó el entorno (este mismo: el del sistema)
+VENV_PACKAGE = "python{}.{}-venv".format(*sys.version_info[:2])
+
+
+def packages_record() -> Path:
+    """Lista de los paquetes que instaló el instalador (uno por línea)."""
+    return Path.home() / ".config" / "local-ai-manager" / "system-packages.txt"
+
+
+def recorded_packages() -> list[str]:
+    try:
+        words = packages_record().read_text().split()
+    except OSError:
+        return []
+    return [x for x in dict.fromkeys(words) if x and "|" not in x]
+
+
+def _c_env() -> dict:
+    return {**os.environ, "LC_ALL": "C", "LANG": "C"}
+
+
+def installed_packages(names: list[str]) -> list[str]:
+    """Los de `names` (admite comodines de dpkg) que están instalados de verdad."""
+    if not shutil.which("dpkg-query"):
+        return []
+    try:
+        r = subprocess.run(["dpkg-query", "-W", "-f", "${Package}|${db:Status-Abbrev}\n",
+                            *names], capture_output=True, text=True, env=_c_env(), timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = []
+    for line in r.stdout.splitlines():
+        pkg, _, st = line.partition("|")
+        pkg = pkg.split(":")[0]
+        if st.startswith("ii") and pkg not in out:
+            out.append(pkg)
+    return out
+
+
+def removal_drags(pkg: str) -> list[str] | None:
+    """Qué otros paquetes se quitarían con `pkg` (simulación de apt: no toca nada).
+    None si apt no lo quitaría (esencial, apt ocupado, sin apt…)."""
+    if not shutil.which("apt-get"):
+        return None
+    try:
+        r = subprocess.run(["apt-get", "-s", "remove", pkg], capture_output=True, text=True,
+                           env=_c_env(), timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    gone = [ln.split()[1].split(":")[0] for ln in r.stdout.splitlines()
+            if ln.startswith("Remv ") and len(ln.split()) > 1]
+    if r.returncode != 0 or pkg not in gone:
+        return None
+    return [g for g in dict.fromkeys(gone) if g != pkg]
+
+
+def _why(pkg: str) -> str:
+    if pkg in SYSTEM_PACKAGES:
+        return SYSTEM_PACKAGES[pkg]
+    if pkg.startswith("python3") and pkg.endswith("-venv"):
+        return SYSTEM_PACKAGES["python3-venv"]
+    return "lo instaló el instalador de Local AI Manager"
+
+
+def package_plan() -> list[dict]:
+    """Paquetes de sistema instalados que se pueden ofrecer para quitar:
+    {pkg, ours (lo instaló el instalador), why, also (se irían con él y también son de
+    la lista), blocked (se irían con él y no son de la app: entonces no se ofrece)}."""
+    ours = recorded_packages()
+    names = list(dict.fromkeys([*SYSTEM_PACKAGES, VENV_PACKAGE, *ours]))
+    present = installed_packages(names)
+    plan = []
+    for pkg in present:
+        drags = removal_drags(pkg)
+        item = {"pkg": pkg, "ours": pkg in ours, "why": _why(pkg), "also": [], "blocked": []}
+        if drags is None:
+            item["blocked"] = ["!apt"]     # apt no lo quitaría
+        else:
+            item["also"] = [d for d in drags if d in present]
+            item["blocked"] = [d for d in drags if d not in present]
+        plan.append(item)
+    return plan
+
+
 # ------------------------------------------------------------------ CLI
 def main(argv: list[str]) -> int:
     """bridge-list | bridge-remove | shortcuts-list | shortcuts-remove | browser-remove |
-    models-dir. Los *-list devuelven 0 si hay algo que quitar y 1 si no."""
+    packages-list | models-dir. Los *-list devuelven 0 si hay algo que quitar y 1 si no.
+    packages-list escribe «paquete|1 o 0 (lo instaló el instalador)|para qué|se iría
+    también con él|lo necesitan» por línea (listas separadas por comas)."""
     what = argv[0] if argv else ""
+    if what == "packages-list":
+        plan = package_plan()
+        for p in plan:
+            print("|".join([p["pkg"], "1" if p["ours"] else "0", p["why"],
+                            ",".join(p["also"]), ",".join(p["blocked"])]))
+        return 0 if plan else 1
     if what == "browser-remove":
         import nm_browser                  # solo biblioteca estándar
         gone = [p for p in nm_browser.uninstall_paths() if p.suffix == ".json"]

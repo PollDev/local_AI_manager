@@ -33,6 +33,15 @@ OLD_LAUNCHER="$HOME/.local/bin/nemotron-manager"
 OLD_DESKTOP="$HOME/.local/share/applications/nemotron-manager.desktop"
 CONFIG_DIR="$HOME/.config/local-ai-manager"
 
+PKG_RECORD="$CONFIG_DIR/system-packages.txt"
+note_pkg() {  # note_pkg paquete… : apunta los paquetes de apt que instala este instalador
+    mkdir -p "$CONFIG_DIR"
+    local p
+    for p in "$@"; do
+        grep -qxF -- "$p" "$PKG_RECORD" 2>/dev/null || echo "$p" >> "$PKG_RECORD"
+    done
+}
+
 size_of() {  # tamaño total de las rutas que existan («» si ninguna)
     local p have=()
     for p in "$@"; do [[ -e "$p" ]] && have+=("$p"); done
@@ -83,6 +92,9 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
 
     local MODELS
     MODELS="$("${UN[@]}" models-dir 2>/dev/null || echo "$HOME/models")"
+    # se mira ya: las ayudas en Python se van con el programa
+    local pkgs=()
+    mapfile -t pkgs < <("${UN[@]}" packages-list 2>/dev/null || true)
 
     echo
     echo "→ Puente de Blender (Local AI Bridge)…"
@@ -160,6 +172,45 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
         fi
     fi
 
+    echo "→ Paquetes de sistema…"
+    echo "  PySide6, la voz y las demás librerías de Python iban en el entorno virtual de la"
+    echo "  app y ya se han quitado con ella (el Python del sistema no se ha tocado)."
+    local to_remove=() line pkg ours why also blocked
+    for line in "${pkgs[@]}"; do
+        IFS='|' read -r pkg ours why also blocked <<< "$line"
+        [[ -n "$pkg" ]] || continue
+        echo "  · $pkg: $why."
+        if [[ "$ours" == 1 ]]; then
+            echo "    Lo instaló el instalador de Local AI Manager."
+        else
+            echo "    No lo instaló Local AI Manager (o no consta): seguramente ya lo tenías."
+        fi
+        if [[ "$blocked" == "!apt" ]]; then
+            echo "    ✗ No lo ofrezco: apt no lo quitaría (o ahora no se puede consultar)."
+            continue
+        elif [[ -n "$blocked" ]]; then
+            echo "    ✗ No lo ofrezco: con él se quitaría también ${blocked//,/, }."
+            continue
+        fi
+        [[ -n "$also" ]] && echo "    Con él se quitaría también ${also//,/, }."
+        if ask_no "¿Quitar $pkg? Otros programas pueden usarlo."; then to_remove+=("$pkg"); fi
+    done
+    [[ ${#pkgs[@]} -eq 0 ]] && echo "  ✓ Ninguno que quitar"
+    if [[ ${#to_remove[@]} -gt 0 ]]; then
+        echo "  apt te enseña lo que va a quitar y te pide confirmación:"
+        if sudo apt-get remove "${to_remove[@]}"; then
+            # los que se han ido dejan de estar apuntados
+            if [[ -f "$PKG_RECORD" ]]; then
+                printf '%s\n' "${to_remove[@]}" | grep -vxFf - "$PKG_RECORD" > "$PKG_RECORD.tmp" || true
+                mv -f "$PKG_RECORD.tmp" "$PKG_RECORD"
+                [[ -s "$PKG_RECORD" ]] || rm -f "$PKG_RECORD"
+                rmdir "$CONFIG_DIR" 2>/dev/null || true
+            fi
+        else
+            echo "  ⚠ No se han quitado los paquetes."
+        fi
+    fi
+
     rmdir "$BASE" 2>/dev/null || true
     echo
     echo "✓ Local AI Manager desinstalado."
@@ -169,8 +220,6 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
         echo "  Se queda en tu equipo (bórralo a mano si no lo quieres):"
         for p in "${left[@]}"; do echo "    $p"; done
     fi
-    echo "  Paquetes de sistema que pudo instalar (no se tocan): libxcb-cursor0, wmctrl,"
-    echo "  playerctl, xdotool, bubblewrap, python3-venv."
 }
 
 case "${1:-}" in
@@ -203,7 +252,11 @@ if ! python3 -c "import venv, ensurepip" 2>/dev/null; then
     PYVER="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
     echo "  Falta el módulo venv de Python (paquete python3-venv / python${PYVER}-venv)."
     if ask "¿Instalarlo ahora con sudo apt?"; then
-        sudo apt install -y "python${PYVER}-venv" || sudo apt install -y python3-venv
+        if sudo apt install -y "python${PYVER}-venv"; then
+            note_pkg "python${PYVER}-venv"
+        else
+            sudo apt install -y python3-venv && note_pkg python3-venv
+        fi
     else
         echo "  ✗ Sin venv no puedo continuar."; exit 1
     fi
@@ -254,7 +307,11 @@ if [ ${#missing_cmd[@]} -gt 0 ]; then
     echo "  playerctl: pausar y cambiar de canción; xdotool: escribir dentro de otras apps)."
     echo "  Lo demás funciona sin ellas."
     if ask "¿Instalarlas ahora con sudo apt?"; then
-        sudo apt install -y "${missing_cmd[@]}" || echo "  ⚠ No se han podido instalar."
+        if sudo apt install -y "${missing_cmd[@]}"; then
+            note_pkg "${missing_cmd[@]}"
+        else
+            echo "  ⚠ No se han podido instalar."
+        fi
     fi
 else
     echo "  ✓ wmctrl, playerctl y xdotool"
@@ -272,7 +329,7 @@ echo "→ Comprobando librerías de sistema para Qt…"
 if ! has_lib "libxcb-cursor.so.0"; then
     echo "  Falta libxcb-cursor0 (Qt la necesita para abrir ventanas en X11)."
     if ask "¿Instalarla ahora con sudo apt?"; then
-        sudo apt install -y libxcb-cursor0
+        sudo apt install -y libxcb-cursor0 && note_pkg libxcb-cursor0
     else
         echo "  ⚠ Sin ella la app no abrirá. Instálala con: sudo apt install libxcb-cursor0"
     fi

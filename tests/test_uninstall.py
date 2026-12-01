@@ -175,11 +175,30 @@ def installed(tmp_path):
     return h
 
 
-def _uninstall(home, tmp_path, answers: str, running=False):
+def _apt_stubs(stub, installed=(), drags=None):
+    """dpkg-query, apt-get y sudo de mentira: `installed` son los paquetes instalados,
+    `drags` lo que se llevaría cada uno al quitarlo; sudo apunta lo que se le pide."""
+    drags = drags or {}
+    lines = "".join(f"{p}|ii \n" for p in installed)
+    sim = "\n".join(f'  {p}) printf "Remv {p} [1]\\n' + "".join(f"Remv {d} [1]\\n"
+                                                                 for d in drags.get(p, []))
+                    + '" ;;' for p in installed)
+    files = {
+        "dpkg-query": f"printf '{lines}'\n",
+        "apt-get": f'[ "$1" = "-s" ] || exit 9\ncase "$3" in\n{sim}\n  *) exit 100 ;;\nesac\n',
+        "sudo": f'printf "%s\\n" "$*" >> {stub}/sudo.log\n',
+    }
+    for name, body in files.items():
+        (stub / name).write_text("#!/bin/sh\n" + body)
+        (stub / name).chmod(0o755)
+
+
+def _uninstall(home, tmp_path, answers: str, running=False, apt=None):
     stub = tmp_path / "stub"
     stub.mkdir(exist_ok=True)
     (stub / "pgrep").write_text(f"#!/bin/sh\nexit {0 if running else 1}\n")
     (stub / "pgrep").chmod(0o755)
+    _apt_stubs(stub, **(apt or {}))
     env = {"HOME": str(home), "PATH": f"{stub}:/usr/bin:/bin", "LANG": "C.UTF-8"}
     return subprocess.run(["bash", str(REPO / "install.sh"), "--uninstall"], input=answers,
                           capture_output=True, text=True, env=env, timeout=60)
@@ -277,3 +296,70 @@ def test_la_app_lanza_el_desinstalador(monkeypatch, qapp):
     monkeypatch.setattr(local_ai_manager.sys, "argv", ["local-ai-manager", "--uninstall"])
     local_ai_manager.main()
     assert called["args"] == ["bash", str(REPO / "install.sh"), "--uninstall"]
+
+
+# ------------------------------------------------------------------ paquetes de sistema
+APT = {"installed": ["libxcb-cursor0", "wmctrl", "xdotool", "bubblewrap", "python3.12-venv",
+                     "python3-venv"],
+       "drags": {"bubblewrap": ["flatpak"], "python3.12-venv": ["python3-venv"]}}
+
+
+def test_plan_de_paquetes(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(nm_uninstall, "VENV_PACKAGE", "python3.12-venv")
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    _apt_stubs(stub, **APT)
+    monkeypatch.setenv("PATH", f"{stub}:/usr/bin:/bin")
+    rec = nm_uninstall.packages_record()
+    rec.parent.mkdir(parents=True, exist_ok=True)
+    rec.write_text("xdotool\nwmctrl\npython3.12-venv\n")
+    plan = {p["pkg"]: p for p in nm_uninstall.package_plan()}
+    assert list(plan) == APT["installed"]
+    assert plan["xdotool"]["ours"] and not plan["libxcb-cursor0"]["ours"]
+    assert plan["bubblewrap"]["blocked"] == ["flatpak"]          # flatpak no es de la app
+    assert plan["python3.12-venv"]["also"] == ["python3-venv"]
+    assert plan["python3.12-venv"]["blocked"] == []
+    assert "Órdenes" in plan["xdotool"]["why"]
+    assert "entorno virtual" in plan["python3.12-venv"]["why"]
+
+
+def test_sin_dpkg_no_hay_paquetes(home, tmp_path, monkeypatch):
+    empty = tmp_path / "vacio"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    assert nm_uninstall.package_plan() == []
+    assert nm_uninstall.main(["packages-list"]) == 1
+
+
+def test_pregunta_por_cada_paquete(installed, tmp_path):
+    cfg = installed / ".config/local-ai-manager"
+    (cfg / "system-packages.txt").write_text("xdotool\nwmctrl\n")
+    # seguir, puente, motor, deshacer, restauración, configuración (no), modelos (no);
+    # paquetes: libxcb-cursor0 no, wmctrl no, xdotool sí, python3.12-venv no, python3-venv sí
+    r = _uninstall(installed, tmp_path, "s\ns\ns\nn\nn\nn\nn\n" + "n\nn\ns\nn\ns\n",
+                   apt=APT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = r.stdout
+    assert "PySide6" in out and "entorno virtual" in out
+    assert "· xdotool: escribir dentro de otras apps (Órdenes)." in out
+    assert out.count("Lo instaló el instalador de Local AI Manager.") == 2
+    assert "seguramente ya lo tenías" in out
+    assert "✗ No lo ofrezco: con él se quitaría también flatpak." in out
+    assert out.count("No lo ofrezco") == 1
+    assert "Con él se quitaría también python3-venv." in out
+    assert (tmp_path / "stub/sudo.log").read_text() == "apt-get remove xdotool python3-venv\n"
+    assert (cfg / "system-packages.txt").read_text() == "wmctrl\n"   # xdotool ya no está
+
+
+def test_por_defecto_no_quita_paquetes(installed, tmp_path):
+    r = _uninstall(installed, tmp_path, "\n" * 20, apt=APT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "· xdotool: escribir dentro de otras apps (Órdenes)." in r.stdout
+    assert not (tmp_path / "stub/sudo.log").exists()
+
+
+def test_sin_paquetes_que_quitar(installed, tmp_path):
+    r = _uninstall(installed, tmp_path, "s\n" * 7)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "→ Paquetes de sistema…" in r.stdout and "✓ Ninguno que quitar" in r.stdout
+    assert not (tmp_path / "stub/sudo.log").exists()

@@ -258,7 +258,8 @@ nm_tags.py            Etiquetas de música y metadatos de documentos, sin depend
 nm_doctext.py         Texto de docx, xlsx, pptx, odt, ods, odp y epub, sin dependencias. Sin Qt.
 nm_vision.py          Visión: peticiones por imagen a llama-server, etiquetas forzadas, caché
 nm_blender.py         Blender: clave del puente, cliente, buscar/abrir Blender, instalar extensión
-nm_uninstall.py       Ayudas del desinstalador: puente de Blender y atajos de Cinnamon. Sin Qt.
+nm_uninstall.py       Ayudas del desinstalador: puente de Blender, atajos de Cinnamon y paquetes
+                      de sistema. Sin Qt.
 nm_policy.py          Política «solo bpy» (análisis de scripts para el modo autónomo y avisos)
 nm_sandbox.py         Blender aislado con bubblewrap (orden, comprobación, ayuda de AppArmor)
 blender_bridge/       Extensión de Blender «Local AI Bridge» (manifest + __init__.py)
@@ -364,8 +365,13 @@ Con la app cerrada. Quita siempre el programa (app, entorno virtual, lanzador, e
 | Puntos de restauración de Blender | No |
 | Configuración (perfiles, carpetas, `contexto.md` y `contexto_blender.md`, clave del puente, temporizadores y recordatorios pendientes); si se queda, una instalación nueva la recupera | No |
 | Carpeta de modelos entera (también los de voz) | No |
+| Cada paquete de sistema que usa la app, uno a uno (ver abajo) | No |
 
-Al terminar dice qué se ha quedado. Los paquetes de sistema (`libxcb-cursor0`, `wmctrl`, `playerctl`, `xdotool`, `bubblewrap`, `python3-venv`) no se tocan.
+Las librerías de Python (PySide6, `faster-whisper`, `piper-tts`, `pypdf`, `docutils`) van en el entorno virtual propio de la app, así que se quitan siempre con el programa y no afectan a nada más.
+
+**Paquetes de sistema** (`libxcb-cursor0`, `wmctrl`, `playerctl`, `xdotool`, `bubblewrap`, `python3-venv` y el `python3.X-venv` de tu Python): pregunta por cada uno que esté instalado, por defecto que no, porque otros programas pueden usarlos. De cada uno dice para qué lo usa la app y si lo instaló el instalador de Local AI Manager (lo apunta en `~/.config/local-ai-manager/system-packages.txt` desde la 1.28.1) o ya lo tenías. Antes de preguntar simula la desinstalación con `apt-get -s remove`: si con él se iría otro paquete que no es de la lista (por ejemplo, `flatpak` con `bubblewrap`), no lo ofrece. Los elegidos se quitan al final con un solo `sudo apt-get remove`, que enseña lo que va a quitar y pide confirmación.
+
+Al terminar dice qué se ha quedado.
 
 ## Uso
 
@@ -398,6 +404,7 @@ Atajos para órdenes concretas (sin hablar):
 | `~/.config/local-ai-manager/contexto.md` | Contexto personal para los dos asistentes |
 | `~/.config/local-ai-manager/contexto_blender.md` | Contexto solo para el asistente de Blender (scripts, nombres, reglas) |
 | `~/.config/local-ai-manager/timers.json` | Temporizadores, alarmas y recordatorios pendientes (600) |
+| `~/.config/local-ai-manager/system-packages.txt` | Paquetes de sistema que instaló el instalador con `apt` (para el desinstalador) |
 | `~/.config/local-ai-manager/blender_bridge.json` | Puerto y clave del puente con Blender (600) |
 | `~/.local/share/local-ai-manager/local_ai_bridge.zip` | Extensión de Blender empaquetada |
 | `~/.local/share/local-ai-manager/browser_ext/` | Extensión del navegador (la que se carga como descomprimida) |
@@ -512,7 +519,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 651 + 20 con `bpy` + 1 con un navegador de verdad):**
+**Pruebas automáticas (`pytest`, 656 + 20 con `bpy` + 1 con un navegador de verdad):**
 - Carpetas y dictado: listado con carpetas y archivos por separado, solo carpetas, solo archivos, búsqueda de carpetas, símbolos dichos, nombres parecidos, `propose_mkdir` con una carpeta casi igual (y `force`), mover a una carpeta que no existe, «barra baja», «guion bajo» y «punto patch» en el dictado, resumen de resultados antiguos con los totales y sin resumir dos veces. Reproduce una conversación real que salió mal.
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual.
@@ -555,7 +562,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Atajo de voz del escritorio: teclas pulsadas y soltadas en un servidor X real (Xvfb con XTest), sin pantalla; mantener pulsado y soltar (también soltando solo una tecla), repeticiones ignoradas, vuelta a pulsar dos veces sin teclas, el botón 🎤 corta el modo mantener, con el temporizador de verdad; cliente rápido (mensajes, app abierta y cerrada, contra un `QLocalServer` real con el socket solo para el usuario) y ruta del socket.
 - Documentos: Word (párrafos, tabuladores, saltos, tablas, controles de contenido), Excel (cadenas compartidas y en línea, números, booleanos, huecos, fórmulas sin valor, varias hojas, rutas absolutas), PowerPoint (orden 1, 2, 10 y notas), Writer (espacios, tabuladores, saltos, listas, tablas, sin notas al pie), Calc (celdas y filas repetidas sin expandir las vacías), Impress, EPUB (orden del libro, títulos, entidades, sin estilos ni scripts); dañados, incompletos, XML roto, partes enormes y texto recortado; `read_file` por líneas, caché que se renueva si cambia, formatos antiguos. Comprobado también con archivos de python-docx, openpyxl, python-pptx, odfpy y ebooklib.
 - Manos libres: frases con audio previo y cola, pausas cortas y largas, ruidos cortos descartados, frases demasiado largas, trozos de cualquier tamaño, detector por energía (aprende el ambiente y se adapta si sube el ruido), Silero v6/v5/v4 en streaming con un modelo simulado (contexto y estado entre trozos), sin Silero, grabador en modo continuo (muestras cortadas entre trozos); en la ventana: de punta a punta, no escucha mientras habla o justo después, un solo asistente, silencio y golpes que no envían, ajustes de la pestaña Voz aplicados al momento y error de audio; en Órdenes: las órdenes van a Órdenes y no al asistente, el estado se ve allí, se relevan con los asistentes, no escucha mientras el modelo decide una orden y sin voz configurada no se puede activar. Comprobado también con voz real en español con Silero: tres frases, tres envíos, sin falsos cortes en una pausa de 0,5 s y con ruido de fondo.
-- Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; `--uninstall` desde la app.
+- Desinstalador sobre un HOME falso: todo, una instalación recién hecha sin motor ni datos, las opciones por defecto (programa y motor fuera, tus datos se quedan), no seguir, app abierta, un `nemotron-manager` que no es la redirección y carpeta de modelos igual a la personal; copias del puente (directorio de scripts, extensión, flatpak, nombre antiguo) y desactivarlo con un Blender simulado; atajos de Cinnamon (solo los que lanzan la app) con un `dconf` simulado; paquetes de sistema con `dpkg-query`, `apt-get` y `sudo` simulados (uno a uno, cuáles instaló el instalador, el que arrastraría otro paquete no se ofrece, por defecto ninguno, sin `dpkg`); `--uninstall` desde la app.
 
 ```bash
 ~/.local/share/local-ai-manager/venv/bin/python -m pip install pytest
@@ -578,7 +585,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.28** (escribir dentro de otras apps y pulsar teclas, y los nombres de las apps en español aunque el `.desktop` solo traiga el inglés).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.28.1** (el desinstalador pregunta por cada paquete de sistema que usa la app).
 
 ## Desarrollo y versiones
 

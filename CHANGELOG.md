@@ -2,6 +2,14 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.28.1
+- **El desinstalador pregunta por los paquetes de sistema**, uno a uno y por defecto que no: `libxcb-cursor0`, `wmctrl`, `playerctl`, `xdotool`, `bubblewrap`, `python3-venv` y el `python3.X-venv` del Python del sistema, si están instalados.
+  - De cada uno dice para qué lo usa la app y si lo instaló el instalador de Local AI Manager o ya lo tenías; avisa de que otros programas pueden usarlo.
+  - El instalador apunta los paquetes que instala con `apt` en `~/.config/local-ai-manager/system-packages.txt`. En instalaciones anteriores no consta, y lo dice.
+  - Antes de preguntar simula la desinstalación (`apt-get -s remove`): si se llevaría otro paquete que no es de la lista (p. ej. `flatpak` con `bubblewrap`), no lo ofrece; si se lleva otro de la lista, lo dice.
+  - Los elegidos se quitan al final con un solo `sudo apt-get remove`, que enseña la lista y pide confirmación.
+  - Explica que PySide6 y las demás librerías de Python iban en el entorno virtual de la app y ya se han quitado con ella.
+
 ### 1.28
 - **Escribir dentro de otras apps** (X11, `xdotool`): «abre el editor de texto» y luego «escribe dentro: Hola, ¿qué tal?», «en la calculadora escribe 1955 por 3 y pulsa intro», «escribe en el editor de texto: …», «escribe hola en el editor de texto».
   - Trae la ventana al frente (`xdotool windowactivate --sync`) y teclea el texto tal como se dictó: tildes, signos y mayúsculas, sin el punto final del dictado.
