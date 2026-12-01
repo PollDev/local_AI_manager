@@ -179,6 +179,7 @@ SYSTEM_PACKAGES = {
     "playerctl": "pausar y cambiar de canción (Órdenes)",
     "xdotool": "escribir dentro de otras apps (Órdenes)",
     "bubblewrap": "abrir Blender aislado",
+    "poppler-utils": "convertir páginas de PDF en imágenes para leerlas con visión (OCR)",
     "python3-venv": "crear el entorno virtual de la app",
 }
 # el venv del Python con el que se creó el entorno (este mismo: el del sistema)

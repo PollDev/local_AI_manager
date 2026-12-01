@@ -9,6 +9,8 @@ llega el resultado:
   (response_format). Aunque una imagen lleve texto con instrucciones, la respuesta
   solo puede ser una de las etiquetas: no hay forma de colar órdenes en el agente.
 - describe(): descripción breve en texto; se devuelve marcada como «datos».
+- transcribe(): el texto que aparece en la imagen (OCR), con más resolución; para PDF
+  escaneados, fotos de documentos y capturas. También se devuelve marcado como «datos».
 
 Las respuestas se guardan en caché (ruta + fecha + tamaño + etiquetas) para que
 clasificar y después ordenar no repita el trabajo.
@@ -30,6 +32,16 @@ OTHER = "otro"
 OTHER_ALIASES = {"otro", "otros", "otra", "otras", "ninguno", "ninguna", "nada", "other", "none"}
 MAX_DESCRIPTION = 900
 CONFIDENCE = ("alta", "media", "baja")
+OCR_MAX_SIDE = 1536             # para leer letra pequeña hace falta más resolución
+OCR_JPEG_QUALITY = 92
+OCR_MAX_TOKENS = 2048           # texto de una página
+NO_TEXT = "[sin texto]"
+OCR_PROMPT = (
+    "Transcribe todo el texto que aparece en la imagen, tal cual y en su idioma original, "
+    "en orden de lectura (por columnas, de arriba abajo). No traduzcas, no resumas, no "
+    "corrijas y no añadas comentarios ni explicaciones. Conserva los saltos de línea y los "
+    "párrafos. Las tablas, como filas «| celda | celda |». Si una palabra no se lee, pon "
+    f"[ilegible]. Si en la imagen no hay texto, responde solo: {NO_TEXT}")
 
 _CACHE: dict = {}
 _CACHE_MAX = 5000
@@ -83,7 +95,7 @@ def other_label(labels: list[str]) -> str:
     return labels[-1]
 
 
-def image_data_url(p: Path, max_side: int = MAX_SIDE) -> str:
+def image_data_url(p: Path, max_side: int = MAX_SIDE, quality: int = JPEG_QUALITY) -> str:
     """La imagen reducida y en JPEG, como URI data: (QImage, válido en cualquier hilo)."""
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
     from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
@@ -110,7 +122,7 @@ def image_data_url(p: Path, max_side: int = MAX_SIDE) -> str:
     data = QByteArray()
     buf = QBuffer(data)
     buf.open(QIODevice.WriteOnly)
-    if not img.save(buf, "JPEG", JPEG_QUALITY):
+    if not img.save(buf, "JPEG", quality):
         raise VisionError("No se pudo preparar la imagen.")
     buf.close()
     return "data:image/jpeg;base64," + base64.b64encode(bytes(data)).decode("ascii")
@@ -130,6 +142,22 @@ def _remember(key, value):
 
 def clear_cache():
     _CACHE.clear()
+
+
+def squash_repeats(text: str, keep: int = 3) -> str:
+    """Corta las líneas repetidas en bucle (los modelos pequeños a veces se atascan)."""
+    out, prev, count = [], None, 0
+    for line in text.splitlines():
+        if line.strip() and line == prev:
+            count += 1
+            if count == keep:
+                out.append("[… esta línea se repite más veces]")
+            if count >= keep:
+                continue
+        else:
+            prev, count = line, 0
+        out.append(line)
+    return "\n".join(out)
 
 
 def _parse_label(text: str, labels: list[str]) -> tuple[str, str]:
@@ -166,6 +194,10 @@ class VisionClient:
         self.schema_ok = True               # el servidor acepta response_format
 
     def _post(self, body: dict) -> str:
+        return self._complete(body)[0]
+
+    def _complete(self, body: dict) -> tuple[str, str]:
+        """(texto, finish_reason) de una petición."""
         req = urllib.request.Request(self.url, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
@@ -182,8 +214,10 @@ class VisionClient:
             raise VisionUnavailable(f"No se pudo contactar con el servidor: {e.reason}") from None
         except (OSError, ValueError) as e:
             raise VisionError(f"Error en la petición de visión: {e}") from None
-        msg = (res.get("choices") or [{}])[0].get("message") or {}
-        return re.sub(r"<think>.*?</think>", "", msg.get("content") or "", flags=re.S).strip()
+        choice = (res.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        text = re.sub(r"<think>.*?</think>", "", msg.get("content") or "", flags=re.S).strip()
+        return text, str(choice.get("finish_reason") or "")
 
     def _body(self, image: str, text: str, max_tokens: int) -> dict:
         return {"messages": [
@@ -233,6 +267,32 @@ class VisionClient:
             "Describe brevemente qué se ve en la imagen, en español de España (2-4 frases)."
         out = self._post(self._body(image_data_url(p, self.max_side), text, 300))
         return _remember(key, out[:MAX_DESCRIPTION])
+
+
+    @staticmethod
+    def _ocr_key(p: Path, source: tuple | None) -> tuple:
+        if source is not None:              # p. ej. (pdf, mtime, tamaño, página)
+            return ("ocr", source, OCR_MAX_SIDE)
+        return _cache_key(p, "ocr", OCR_MAX_SIDE)
+
+    def cached_transcription(self, source: tuple) -> dict | None:
+        return _CACHE.get(self._ocr_key(Path(), source))
+
+    def transcribe(self, p: Path, source: tuple | None = None) -> dict:
+        """{text, empty, cut}: el texto de la imagen. source identifica la página de origen
+        (para la caché) cuando p es una imagen temporal sacada de un PDF."""
+        key = self._ocr_key(p, source)
+        if key in _CACHE:
+            return _CACHE[key]
+        body = self._body(image_data_url(p, OCR_MAX_SIDE, OCR_JPEG_QUALITY), OCR_PROMPT,
+                          OCR_MAX_TOKENS)
+        body.update(temperature=0.0, repeat_penalty=1.05)
+        text, finish = self._complete(body)
+        text = re.sub(r"^```[a-z]*\n?|\n?```$", "", text.strip()).strip()   # sin vallas de código
+        text = squash_repeats(text)
+        empty = not text or fold(text).strip("[]. ") == fold(NO_TEXT).strip("[]")
+        return _remember(key, {"text": "" if empty else text, "empty": empty,
+                               "cut": finish == "length"})
 
 
 def folder_name(label: str) -> str:

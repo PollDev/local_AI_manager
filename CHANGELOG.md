@@ -2,6 +2,17 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.30
+- **OCR con visión** (herramienta `ocr` del asistente de archivos, solo con la visión activa): lee el texto de una imagen (foto de un documento, ticket, captura) o de las páginas de un **PDF escaneado**.
+  - PDF: hasta 10 páginas por llamada (`start_page`/`end_page`), con avance en el chat («Leyendo con visión… página 3 (3/10)») y **Detener**. Si quedan páginas, dice desde cuál seguir.
+  - Las páginas se convierten en imágenes en un **proceso aparte con límites**, como al leer un PDF: con `pdftoppm` (poppler-utils) si está, que dibuja la página entera; si no, saca la imagen que lleva dentro cada página de escáner (JPEG, o gris/RGB/blanco y negro sin pérdida). Las que no se pueden convertir se dicen en `skipped_pages`.
+  - Cada página va en una **petición aparte** al mismo `llama-server`, a 1.536 px (más que para describir, para que se lea la letra pequeña), con temperatura 0. Al agente solo le llega el texto, marcado como datos y con el aviso de que puede tener errores de lectura.
+  - **Caché** por página (PDF + fecha + tamaño): volver a leer las mismas páginas no repite el trabajo ni convierte nada.
+  - Si el modelo se atasca repitiendo una línea, se corta («[… esta línea se repite más veces]»); si la respuesta se corta por larga, se avisa (`cut_pages`). Las páginas sin texto salen como «(sin texto)».
+- **`read_file` con PDF dice qué páginas no tienen texto** (`pages_without_text`) y, con la visión activa, que se lean con `ocr`; sin visión, que hace falta un modelo con visión.
+- El prompt explica cuándo usar `ocr`; sin visión, el asistente sabe explicar qué falta.
+- **Instalador**: comprueba `pdftoppm` y ofrece instalar `poppler-utils` (opcional). El desinstalador lo incluye en la lista de paquetes de sistema.
+
 ### 1.29.1
 - **Volumen del reproductor a un valor con cualquier verbo**: «baja el volumen de la pista de música a 50 %», «baja la música de YouTube Music al 50 %», «sube la música al setenta por ciento», «ajusta el volumen de YouTube al 20», «deja la canción en 40», «… hasta el 10». Antes solo valía «pon … al N», y lo demás acababa en el modelo.
   - También valen «la música», «la pista (de música)» y «el reproductor» para subir o bajar el volumen.

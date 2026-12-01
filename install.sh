@@ -317,6 +317,18 @@ else
     echo "  ✓ wmctrl, playerctl y xdotool"
 fi
 
+echo "→ Comprobando pdftoppm para leer PDF escaneados con visión (opcional)…"
+if command -v pdftoppm >/dev/null 2>&1; then
+    echo "  ✓ pdftoppm"
+else
+    echo "  Falta pdftoppm (poppler-utils): convierte las páginas de un PDF en imágenes para"
+    echo "  leerlas con el modelo de visión. Sin él solo se leen los PDF de escáner sencillos."
+    if ask "¿Instalarlo ahora con sudo apt?"; then
+        sudo apt install -y poppler-utils && note_pkg poppler-utils \
+            || echo "  ⚠ No se ha podido instalar."
+    fi
+fi
+
 echo "→ Comprobando dependencias de voz (opcionales)…"
 if ! "$PY" -c "import faster_whisper, piper" 2>/dev/null; then
     if ask "¿Instalar soporte de voz (faster-whisper + piper-tts, ~300 MB)?"; then
