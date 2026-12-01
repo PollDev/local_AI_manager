@@ -2,6 +2,15 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.32
+- **Actualizar desde la app** (Servidor → *Ajustes* → **Buscar actualizaciones**): pregunta a GitHub por las etiquetas `vX.Y` del repositorio y, si hay una versión más nueva, enseña lo que cambia (las secciones nuevas del `CHANGELOG.md`).
+  - **Actualizar y reiniciar**: baja el código de esa etiqueta por HTTPS, lo extrae con la extracción segura, comprueba que trae `install.sh` y que su `VERSION` es la anunciada, ejecuta su instalador sin preguntas, para el servidor y vuelve a abrir la app. Tus modelos, configuración e historial se quedan.
+  - **Saltar esta versión** y **Ahora no**. Si el instalador falla, se ve su salida y no se reinicia.
+  - **Comprobar al abrir (una vez al día)**, desactivado por defecto: sin activarlo, la app no se conecta a nada por su cuenta. Si encuentra una versión nueva, aparece un botón **⬆** junto al estado (salvo que la hayas saltado).
+  - Desde el repo o un zip sin instalar no actualiza: dice que uses `git pull` o el `install.sh` de la versión.
+  - El repositorio se cambia con `update.repo` en `config.json` («usuario/repo» o su URL).
+- **`install.sh --update`**: instala o actualiza sin preguntar nada (lo que pediría instalar con `apt` o la voz se salta y lo dice). Es el que usa la app.
+
 ### 1.31
 - **Perfil Ligero** (botón **🪶 Ligero** junto al perfil, en Servidor, y en la cabecera del asistente de Blender): para tener el asistente abierto junto a Blender con la VRAM que queda.
   - Cambia a un perfil *Ligero* con el mejor modelo pequeño de la carpeta de modelos (el de más parámetros sin pasar de 5B, según el nombre; un MoE cuenta por el total), 8K de contexto, GPU en Auto y sin razonamiento. El puerto es el del perfil de antes.

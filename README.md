@@ -2,7 +2,7 @@
 
 Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (optimizada para **NVIDIA Nemotron** y **Qwen**, y compatible con cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran) y **leer PDF escaneados** (OCR). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen», «abre Descargas», «pon un temporizador de 10 minutos», «recuérdame a las 18:30 llamar a casa», «en la calculadora escribe 1955 por 3». Con la extensión del navegador, también ve tus pestañas y controla YouTube y YouTube Music: «baja el volumen de la canción», «me gusta esta canción», «pon la canción Bohemian Rhapsody».
 
-Internet solo hace falta para la instalación y para descargar el motor y los modelos. Después todo funciona sin conexión.
+Internet solo hace falta para la instalación y para descargar el motor y los modelos (y, si lo pides, para buscar actualizaciones). Después todo funciona sin conexión.
 
 > Hasta la 1.11 se llamaba **Nemotron Manager**. Desde la 1.12 es **Local AI Manager**, porque ya no se limita a Nemotron. Ver [Cambio de nombre](#cambio-de-nombre-112).
 
@@ -51,6 +51,7 @@ Tener un asistente de IA propio, privado y local que:
 - Línea **Muestreo**: muestra los parámetros que enviará el asistente según el modelo elegido y el razonamiento (ver [Muestreo por modelo](#muestreo-por-modelo)).
 - **Visión**: si en la carpeta del modelo hay un proyector (`mmproj*.gguf`), aparece la fila *Visión* con *Activar*, el proyector a usar (si hay varios; se prefiere F16, luego Q8_0, BF16 y F32) y *Proyector en CPU* (`--no-mmproj-offload`, no ocupa VRAM pero es más lento). Se recuerda por modelo. Al arrancar se confirma en `/props` que el servidor acepta imágenes y el estado pasa a «Listo · 👁 visión». Un `--mmproj` puesto en *Args extra* manda sobre la fila.
 - Botones para abrir el chat web de llama.cpp y copiar la URL de la API.
+- **Actualizaciones** (en *Ajustes*): **Buscar actualizaciones** pregunta a GitHub por las etiquetas `vX.Y` del repositorio y, si hay una versión más nueva, enseña lo que cambia (sus secciones del `CHANGELOG.md`) con **Actualizar y reiniciar**, **Saltar esta versión** y **Ahora no**. Al actualizar baja el código de esa etiqueta por HTTPS, lo extrae con la extracción segura, comprueba que trae `install.sh` y que su `VERSION` es la anunciada, ejecuta `install.sh --update` (el instalador de siempre, sin preguntas: no instala paquetes de sistema ni la voz), para el servidor y vuelve a abrir la app. Tus modelos, configuración e historial se quedan. *Comprobar al abrir* (desactivado por defecto) lo hace solo, como mucho una vez al día, y avisa con un botón **⬆** junto al estado; sin activarlo, la app no se conecta a nada por su cuenta. Desde el repo o un zip sin instalar no se actualiza (usa `git pull`). El repositorio se cambia con `update.repo` en `config.json`.
 - **Instancia única**: si se abre otra vez, se trae al frente la ventana existente. El socket está en `$XDG_RUNTIME_DIR/local-ai-manager.sock` y solo lo puede usar tu usuario.
 - Aviso antes de arrancar si los argumentos extra incluyen `--host` (la API, que no tiene contraseña, quedaría accesible desde la red).
 
@@ -253,6 +254,8 @@ local_ai_manager.py   Ventana principal, pestaña Servidor, instancia única, at
 nm_common.py          Config, rutas, perfiles, contexto.md, utilidades (GPU, tamaños,
                       SHA-256, extracción segura). Sin Qt.
 nm_downloads.py       Ventana Descargas: motor llama.cpp, modelos GGUF, URL, importar y voz
+nm_update.py          Actualizaciones: etiquetas de GitHub, CHANGELOG, descargar y comprobar. Sin Qt.
+nm_update_dialog.py   Ventana «Actualizar»: qué cambia, instalador sin preguntas y reinicio
 nm_sources.py         Fuentes (Hugging Face, ModelScope, URL), procedencia y hashes. Sin Qt.
 nm_assistant.py       Pestaña Asistente: chat, worker del modelo (tools + streaming), plan, voz
 nm_filetools.py       Herramientas de archivos, validación, aplicar plan, papelera, deshacer
@@ -355,6 +358,8 @@ Después, la primera vez que se abre la app:
 3. (Opcional) **Descargas → Voz** → Whisper small y Piper davefx; después, la pestaña **Voz** para elegirlos y probarlos.
 4. **Servidor → ▶ Arrancar**.
 
+Para actualizar: **Servidor → Ajustes → Buscar actualizaciones**, o `bash install.sh` con el zip de la versión nueva (el instalador también acepta `--update`, sin preguntas, que es el que usa la app).
+
 ### Desinstalar
 
 ```bash
@@ -442,6 +447,7 @@ Argumentos con los que se lanza `llama-server`:
 - **Interfaz en PySide6**: Python de principio a fin, con licencia LGPL.
 - **Entorno virtual propio**: las dependencias no se mezclan con las del sistema y desinstalar es borrar una carpeta.
 - **Parada manual del servidor**: no se apaga solo por inactividad.
+- **Actualizar con el instalador de la versión nueva, no parcheando la app**: la app baja el código de la etiqueta y ejecuta su `install.sh`, así que una actualización hace exactamente lo mismo que instalar a mano (migraciones, venv, lanzador). No hay firma: la integridad depende del HTTPS de GitHub y de que la etiqueta la cree quien publica. La comprobación automática viene desactivada para que la app no se conecte a nada sin pedirlo.
 - **Ventana normal**, sin bandeja del sistema.
 - **El modelo nunca ejecuta cambios**: solo propone, y el usuario revisa y aplica. Esto reduce el riesgo de usar modelos pequeños y de instrucciones maliciosas dentro de archivos (*prompt injection*): el límite de seguridad está en el código (`resolve()`, `precheck_plan()`), no en el prompt.
 - **Lotes en lugar de uno a uno**: las herramientas de patrón hacen que los modelos pequeños sean más fiables en operaciones masivas.
@@ -526,7 +532,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 692 + 24 con `bpy` + 1 con un navegador de verdad):**
+**Pruebas automáticas (`pytest`, 704 + 24 con `bpy` + 1 con un navegador de verdad):**
 - Carpetas y dictado: listado con carpetas y archivos por separado, solo carpetas, solo archivos, búsqueda de carpetas, símbolos dichos, nombres parecidos, `propose_mkdir` con una carpeta casi igual (y `force`), mover a una carpeta que no existe, «barra baja», «guion bajo» y «punto patch» en el dictado, resumen de resultados antiguos con los totales y sin resumir dos veces. Reproduce una conversación real que salió mal.
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual; permisos corregidos (carpeta sin permiso de entrada, archivo setuid).
@@ -560,6 +566,7 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - Navegador: el programa de native messaging con una extensión simulada (reenviar órdenes, permisos 700/600, respuesta que no llega, petición rota, navegador que se cierra y borra su socket, socket huérfano) y lanzado como lo lanza el navegador; el ID de la extensión sale de su clave, permisos mínimos y sin `eval`, `node --check` del `background.js`; registro en los navegadores con un HOME falso (conocidos y cualquiera con `Local State`, manifiesto, lanzador ejecutable, copia de la extensión y si está desfasada); elegir pestaña (la que suena, la activa, YouTube Music antes, por título y sitio); reglas (volumen del vídeo y del PC por separado, me gusta, quitarlo, no me gusta, qué suena, pestañas, poner y buscar) y su ejecución con un navegador simulado (me gusta ya puesto, sin YouTube abierto, sin extensión, poner en su pestaña, que no empiece solo, que falle, sitio abierto → a su pestaña, cerrar una, varias o la actual, `playerctl` para qué suena), el modelo validado, «me gusta» a secas que no cogen los asistentes y el diálogo 🌐 Navegador; play, pausa y siguiente por pestaña (frases reales que salieron mal, reanudar YouTube Music con el vídeo de YouTube sonando y que este se pause, pausar todo lo que suena, play que no empieza, sin YouTube abierto, sin extensión → `playerctl`, el modelo con el sitio); verbos deformados por el dictado, el modelo que «contesta» en vez de actuar, «la música la tengo en YouTube Music» tras una orden (o tras una respuesta del modelo), extensión vieja que no conoce una orden y recarga automática de la extensión; «pon la siguiente», qué pestaña tengo delante, títulos dictados deformados y poner a reproducir una pestaña (pausando lo demás); volumen del reproductor a un valor con cualquier verbo (frases reales: «baja el volumen de la pista de música a 50 %», «baja la música de YouTube Music al 50 %»), «la música» que cae al volumen del PC sin YouTube abierto o sin la extensión (y «la canción» que no), y el modelo que contesta «Bajando el volumen…» sin elegir la acción. **De punta a punta con Chrome de verdad** (`LAIM_E2E_BROWSER=…`, `tests/test_browser_e2e.py`): la extensión cargada, el programa lanzado por el navegador y las órdenes contra una página falsa de YouTube Music servida en local (volumen, me gusta, qué suena, play, pausa y siguiente, buscar y pulsar el primer resultado, ir a su pestaña, cerrarla). El desinstalador quita el registro y deja el de otras extensiones.
 - Escribir en otras apps (con un ejecutor simulado): dónde (la app dicha antes o después, «dentro», «ahí», «en él», la última abierta, la ventana activa si no es la de la app), el texto tal como se dictó, «y pulsa intro», teclas sueltas, lo que no lo es («en la playa escribe…», archivos), app que no existe, calculadora con «por» y «entre», nunca en una terminal, sin ventana, sin xdotool, en Wayland, el modelo y que los asistentes no cogen «escribe …» a secas; nombres en español sacados de un `.mo` de prueba y «calculadora» con una app que solo trae «Calculator». **Con X de verdad** (`tests/test_typing_x11.py`: Xvfb, openbox, xdotool y wmctrl reales y un editor de Qt): escribe texto con tildes, «¿», un «-n» al principio y pulsa intro.
 - Versiones: `VERSION` en la app y `--version`; `tools/release.sh` en un repo temporal (zip con `local_AI_manager/` y sin `tools/` ni archivos de git, etiqueta, versión repetida, cambios sin confirmar, falta la sección en `CHANGELOG.md`, `VERSION` no válida).
+- Actualizaciones: versiones (1.30 > 1.29.1, 1.30 = 1.30.0, etiquetas que no son versiones), secciones del CHANGELOG más nuevas que la instalada, repositorio de `config.json` (URL o «usuario/repo», no válido), cuándo toca comprobar (desactivado por defecto, una vez al día); contra un GitHub simulado: etiquetas, CHANGELOG (y sin él), descargar y extraer, paquetes que no valen (otra versión, sin `install.sh`, con `..`, HTML), repo inexistente, JSON roto y sin conexión; el instalador con `--update` no pregunta (y sin él sí) y el reinicio espera a que se cierre la app; en la ventana: buscar, saltar la versión, comprobación automática que no molesta, desde el repo no actualiza, actualizar de principio a fin (descarga, instalador y reinicio), instalador que falla y sin conexión (en silencio si es automática). A mano: `install.sh --update` en un HOME falso sin terminal.
 - Cambio de nombre: migración de configuración y datos (motor conservado, venv y app fuera, rutas reescritas en `config.json` y `undo.json`, segunda vez sin efecto), no pisa carpetas nuevas, no mueve los datos si se ejecuta desde ellos, puente antiguo `nemotron_bridge` retirado al instalar, nombres nuevos del puente. A mano: instalador en un HOME con una instalación antigua (migración, venv nuevo, redirección `nemotron-manager`, menú antiguo retirado).
 - Instalador en un HOME vacío (venv, PySide6, lanzador, entrada del menú).
 - Fechas: EXIF en JPEG (los dos órdenes de bytes), TIFF, DNG, PNG, WebP y HEIC; DateTime si falta DateTimeOriginal; fechas vacías, a cero o imposibles; archivos rotos o truncados; vídeos MP4/MOV (`mvhd` v0 y v1, `moov` al final, `mdat` de 64 bits, fecha a cero); fecha de modificación solo con `use_mtime`. Comprobado también con archivos de Pillow y ffmpeg. `file_dates`, renombrar (misma fecha, ya renombrados, segunda pasada sin cambios, conservar el nombre, formatos no válidos) y ordenar (año/mes, carpetas que ya existen o que son archivos, recursivo sin cambios) y aplicar.
@@ -596,7 +603,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.31** (perfil Ligero para usar el asistente junto a Blender).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.32** (actualizar desde la propia app).
 
 ## Desarrollo y versiones
 
@@ -635,7 +642,8 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [x] Mostrar en el chat la respuesta según llega (*streaming* visual).
 - [x] Batería de pruebas automatizadas (`pytest`).
 - [x] Repositorio git, versionado y changelog.
-- [ ] Empaquetado (`.deb` o AppImage) y actualización desde la propia app.
+- [x] Actualización desde la propia app.
+- [ ] Empaquetado (`.deb` o AppImage).
 - [x] Perfil "Ligero" (4B) para usar el asistente junto a Blender.
 - [ ] Verificar ModelScope real y, si hace falta, ajustar el formato de su API.
 - [ ] Firmas: comprobar los GGUF con la firma del creador cuando la publique (hoy solo SHA-256).

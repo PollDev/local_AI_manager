@@ -12,8 +12,11 @@ LAUNCHER="$HOME/.local/bin/local-ai-manager"
 DESKTOP="$HOME/.local/share/applications/local-ai-manager.desktop"
 LOG="$BASE/app.log"
 
+UPDATE=0    # --update: lo lanza la app para actualizarse; sin terminal, no pregunta nada
+
 ask() {  # ask "pregunta" -> 0 si sí (por defecto sí)
     local ans
+    if [[ $UPDATE == 1 ]]; then echo "  $1 → no (actualización desde la app: hazlo con install.sh)"; return 1; fi
     read -r -p "  $1 [S/n] " ans || ans=""
     [[ ! "$ans" =~ ^[nN]$ ]]
 }
@@ -24,6 +27,7 @@ has_lib() { ldconfig -p | grep -F "$1" >/dev/null; }
 
 ask_no() {  # ask_no "pregunta" -> 0 si sí (por defecto no)
     local ans
+    [[ $UPDATE == 1 ]] && return 1
     read -r -p "  $1 [s/N] " ans || ans=""
     [[ "$ans" =~ ^[sSyY]$ ]]
 }
@@ -224,9 +228,11 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
 
 case "${1:-}" in
     --uninstall) uninstall; exit 0 ;;
+    --update) UPDATE=1 ;;
     "") ;;
     *) echo "Uso: bash install.sh            instala o actualiza"
        echo "     bash install.sh --uninstall  desinstala"
+       echo "     bash install.sh --update     actualiza sin preguntar (lo usa la app)"
        exit 2 ;;
 esac
 

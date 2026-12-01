@@ -40,6 +40,8 @@ from nm_common import (APP_ID, APP_VERSION, app_socket_path, migrate_legacy, des
 from nm_assistant import AssistantTab  # noqa: E402
 from nm_commands_tab import CommandsTab  # noqa: E402
 from nm_downloads import DownloadsDialog  # noqa: E402
+import nm_update  # noqa: E402
+from nm_update_dialog import UpdateDialog, Worker  # noqa: E402
 
 # Estados del servidor
 STOPPED, LOADING, READY, ERROR = range(4)
@@ -120,6 +122,10 @@ class MainWindow(QMainWindow):
 
         self._poll_vram()
         self.vram_timer.start()
+        self._update_info = None
+        self._update_worker = None
+        if nm_update.due(self.cfg):
+            QTimer.singleShot(4000, self.check_updates)
 
     # ---------------------------------------------------------------- UI
     def _build_ui(self):
@@ -142,6 +148,9 @@ class MainWindow(QMainWindow):
         self.dl_btn.clicked.connect(self.open_downloads)
         top.addWidget(self.dl_btn)
         top.addStretch()
+        self.update_btn = QPushButton(visible=False, toolTip="Hay una versión nueva")
+        self.update_btn.clicked.connect(lambda: self._show_update(self._update_info))
+        top.addWidget(self.update_btn)
         self.state_label = QLabel()
         f = self.state_label.font()
         f.setBold(True)
@@ -257,6 +266,20 @@ class MainWindow(QMainWindow):
         pform.addRow("Carpeta modelos:", self._with_browse(self.dir_edit, folder=True))
         self.bin_edit.editingFinished.connect(self._paths_changed)
         self.dir_edit.editingFinished.connect(self._paths_changed)
+        upd = QHBoxLayout()
+        self.check_btn = QPushButton("Buscar actualizaciones")
+        self.check_btn.clicked.connect(lambda: self.check_updates(manual=True))
+        self.auto_update_chk = QCheckBox("Comprobar al abrir (una vez al día)", toolTip=(
+            "Pregunta a GitHub si hay una versión nueva al abrir la app, como mucho una vez "
+            "al día. Desactivado, la app no se conecta a nada por su cuenta."))
+        self.auto_update_chk.setChecked(bool(self.cfg.get("update", {}).get("auto")))
+        self.auto_update_chk.toggled.connect(self._set_auto_update)
+        self.update_label = QLabel(f"Versión {APP_VERSION}")
+        self.update_label.setStyleSheet("color: #888;")
+        upd.addWidget(self.check_btn)
+        upd.addWidget(self.auto_update_chk)
+        upd.addWidget(self.update_label, 1)
+        pform.addRow("Actualizaciones:", upd)
         root.addWidget(Collapsible("Ajustes", paths))
 
         # log
@@ -361,6 +384,73 @@ class MainWindow(QMainWindow):
             self.model_combo.setCurrentIndex(idx)
         self._sync_model_args()
         self._update_sampling()
+
+    # ------------------------------------------------------- actualizaciones
+    def _set_auto_update(self, on: bool):
+        self.cfg.setdefault("update", {})["auto"] = bool(on)
+        self._save_profile()
+
+    def check_updates(self, manual: bool = False):
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self.check_btn.setEnabled(False)
+        self.update_label.setText("Buscando…")
+        w = Worker(nm_update.check, self.cfg)
+        w.done.connect(lambda info: self._on_update_check(info, manual))
+        w.failed.connect(lambda msg: self._on_update_failed(msg, manual))
+        w.finished.connect(lambda: self.check_btn.setEnabled(True))
+        self._update_worker = w
+        w.start()
+
+    def _on_update_check(self, info, manual: bool):
+        import time
+        self.cfg.setdefault("update", {})["last_check"] = time.time()
+        self._save_profile()
+        skip = self.cfg["update"].get("skip")
+        if info is None:
+            self.update_label.setText(f"Versión {APP_VERSION}: es la más reciente.")
+            if manual:
+                self.statusBar().showMessage("Tienes la versión más reciente.", 5000)
+            return
+        self._update_info = info
+        self.update_label.setText(f"Versión {APP_VERSION} · hay una nueva: {info['version']}")
+        self.update_btn.setText(f"⬆ {info['version']}")
+        self.update_btn.setVisible(True)
+        if manual:
+            self._show_update(info)
+        elif info["version"] != skip:
+            self.statusBar().showMessage(f"Hay una versión nueva de Local AI Manager: "
+                                         f"{info['version']} (botón ⬆).", 10000)
+        else:
+            self.update_btn.setVisible(False)          # la saltó: solo en Ajustes
+
+    def _on_update_failed(self, msg: str, manual: bool):
+        self.update_label.setText(f"Versión {APP_VERSION} · no se pudo comprobar")
+        if manual:
+            QMessageBox.warning(self, "Actualizaciones", msg)
+
+    def _show_update(self, info):
+        if not info:
+            return
+        dlg = UpdateDialog(self, info)
+        dlg.skipped.connect(self._skip_update)
+        self._update_dialog = dlg
+        dlg.open()
+
+    def _skip_update(self, version: str):
+        self.cfg.setdefault("update", {})["skip"] = version
+        self.update_btn.setVisible(False)
+        self._save_profile()
+
+    def restart_app(self):
+        """Tras actualizar: para el servidor, deja lanzada la app nueva y se cierra."""
+        self.stop_server(blocking=True)
+        launcher = Path.home() / ".local" / "bin" / "local-ai-manager"
+        log = Path.home() / ".local" / "share" / APP_ID / "app.log"
+        QProcess.startDetached("sh", ["-c", nm_update.relaunch_script(), "sh",
+                                      app_socket_path(), str(launcher), str(log)])
+        self.close()
+        QApplication.instance().quit()
 
     # ------------------------------------------------------- perfil Ligero
     def is_light(self) -> bool:
