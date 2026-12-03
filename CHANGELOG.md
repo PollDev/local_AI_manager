@@ -2,6 +2,18 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.35
+- **El asistente de Sistemas propone los arreglos en el plan en vez de mandarte a la terminal.** Acciones nuevas (todas 🔑, con una sola contraseña al aplicar y validadas otra vez por el ayudante de root):
+  - `set_sysctl`: ajustes del kernel de una lista con sus valores seguros, al momento y permanentes (`/etc/sysctl.d/99-local-ai-manager.conf`, con el valor de antes).
+  - `enable_firewall`: activa ufw (entra nada, sale todo) dejando abiertos los puertos que digas; avisa de los que se cerrarían.
+  - `ssh_harden`: `PermitRootLogin no`, `PasswordAuthentication no` y otros de una lista, en `sshd_config.d`, comprobados con `sshd -t` (si fallan, se deshace) y con recarga del servicio.
+  - `install_updates` (seguridad, todas o paquetes concretos, solo `--only-upgrade`), `install_tool` (Lynis, rkhunter, chkrootkit, ClamAV, ufw, fail2ban, unattended-upgrades, apparmor-utils) y `enable_auto_updates`.
+  - `revert_setting`: deshace un ajuste del kernel o los de SSH hechos por la app.
+- **Cada hallazgo arreglable trae su arreglo** (`fix`), y el asistente lo propone tal cual. «Arréglalo» o «haz un plan» → propone las acciones y resume el plan.
+- **Root sin explicaciones**: si pides «acceso root» o que revise lo que falta, llama él a la auditoría completa (antes se inventaba instrucciones de `pkexec`).
+- **Si aun así contesta con comandos** (`sudo`, `pkexec`, `apt`, `ufw`, `sysctl`…) sin proponer nada, la app le pide una vez que lo proponga en el plan.
+- **Programas instalados no son intrusos**: un servicio o autoarranque que es de un paquete (por su archivo o por el programa que lanza, con `dpkg -S`) sale como información, con el nombre del paquete, en vez de como sospechoso (p. ej. el servicio de un programa de escritorio remoto tras actualizarlo).
+
 ### 1.34
 - **Asistente de Sistemas** (pestaña nueva **Sistemas**): un técnico de sistemas y ciberseguridad que audita el PC, explica lo que encuentra y propone remedios que apruebas. No ejecuta nada por su cuenta.
   - **Auditoría rápida** sin contraseña: procesos sospechosos (desde `/tmp` o carpetas ocultas, binario borrado, falsos hilos del kernel, mineros, shells inversas, `curl | sh`, `LD_PRELOAD`, root desde carpetas de usuario), puertos abiertos a la red y conexiones con el proceso de cada una, intentos de entrar (fuerza bruta por SSH por IP, IP que falla y luego entra, contraseñas fallidas de sudo/su), arranque automático (autoarranque, systemd, cron, scripts de la shell, `ld.so.preload`, claves SSH autorizadas), cortafuegos, actualizaciones de seguridad y endurecimiento (UID 0, SSH, protecciones del kernel, AppArmor, SUID raros). Hallazgos por gravedad y lo que no se ha visto sin root.

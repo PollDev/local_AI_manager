@@ -4,6 +4,7 @@ vigilante y aplicar los remedios aprobados. Es un mixin de AssistantTab (mode="s
 """
 import html
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -268,13 +269,18 @@ class SystemTabMixin:
             msg += f"\n… y {len(active) - 12} más"
         if n_root:
             msg += (f"\n\n🔑 {n_root} necesitan root: se pedirá tu contraseña una sola vez.")
-        msg += ("\n\nCuarentena, autoarranques y claves SSH se pueden restaurar. Terminar un "
-                "proceso, bloquear una IP o desactivar un servicio no se deshace solo.")
+        msg += ("\n\nCuarentena, autoarranques y claves SSH se restauran desde la cuarentena, y "
+                "los ajustes del kernel y de SSH se deshacen pidiéndoselo al asistente. Terminar "
+                "un proceso, bloquear una IP, desactivar un servicio o actualizar no se deshace "
+                "solo.")
         if QMessageBox.question(self, "Aplicar acciones", msg) != QMessageBox.Yes:
             return
         self.apply_btn.setEnabled(False)
         self.clear_btn.setEnabled(False)
-        self._chat("info", "Aplicando…" + (" (pide la contraseña)" if n_root else ""))
+        slow = any(e["kind"] in ("install_updates", "install_tool", "enable_auto_updates")
+                   for e in active)
+        self._chat("info", "Aplicando…" + (" (pide la contraseña)" if n_root else "")
+                   + (" Las instalaciones con apt pueden tardar varios minutos." if slow else ""))
         entries = [dict(e) for e in active]
         tools = self.tools
         self._in_thread(lambda: nm_systools.apply_security(entries, tools.env, tools.helper),
@@ -293,7 +299,7 @@ class SystemTabMixin:
         self.tools.plan[:] = [e for e in self.tools.plan if e["id"] not in ids]
         if done:
             self.tools._live.clear()
-            if any(e["kind"] in ("kill", "block_ip", "disable_service") for e in entries):
+            if any(e["kind"] in nm_sysaudit.ROOT_ACTIONS for e in entries):
                 self.tools.snapshot = None          # ya no refleja el sistema
                 self._refresh_sys_label()
         if self.messages:
@@ -303,6 +309,27 @@ class SystemTabMixin:
                     + ")")
             self.messages.append({"role": "user", "content": note})
         self._refresh_plan()
+
+    # comandos de terminal para el usuario (sudo, pkexec, apt…) en vez de proponer
+    _CMDS = re.compile(r"(^|[\s`])(sudo|pkexec|systemctl|ufw|sysctl|apt(-get)?)\s+\S", re.M)
+
+    def _sys_nudge(self, last: str, new_plan: list) -> bool:
+        """Si el asistente acaba dándole comandos al usuario sin proponer nada, se le pide UNA
+        vez por mensaje que lo proponga en el plan. Devuelve True si ha relanzado el turno."""
+        if new_plan or getattr(self, "_sys_nudged", False) or not self._CMDS.search(last):
+            return False
+        if getattr(self.worker, "stop_flag", False):
+            return False
+        self._sys_nudged = True
+        QTimer.singleShot(0, lambda: self._start_turn(
+            "(Nota del sistema: le has dado al usuario comandos para que los ejecute él. Todo lo "
+            "que se pueda hacer con propose_action (set_sysctl, enable_firewall, ssh_harden, "
+            "install_updates, install_tool, enable_auto_updates, block_ip, kill_process, "
+            "disable_service…) PROPÓNLO ahora con propose_action para que lo apruebe en el plan, "
+            "y para ver más con root llama a full_audit. Deja como comandos solo lo que no tenga "
+            "acción. Después resume el plan en pocas líneas.)",
+            shown="🔧 Le pido que lo proponga en el plan en vez de darte comandos…"))
+        return True
 
     def _shutdown_system(self):
         self.watch_timer.stop()

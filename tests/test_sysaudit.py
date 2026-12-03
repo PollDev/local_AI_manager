@@ -48,9 +48,9 @@ class FakeEnv(sa.Env):
     def which(self, name):
         return f"/usr/bin/{name}" if name in self.programs else None
 
-    def run(self, cmd, timeout=30, stdin=None):
+    def run(self, cmd, timeout=30, stdin=None, extra_env=None):
         self.calls.append((cmd, stdin))
-        fn = self.programs.get(cmd[0])
+        fn = self.programs.get(Path(cmd[0]).name)
         if fn is None:
             return 127, "", "no existe"
         return fn(cmd, stdin) if callable(fn) else fn
@@ -500,7 +500,7 @@ def test_ayudante_root_solo_acepta_lo_suyo(monkeypatch, capsys):
     assert sa.helper_main(["--act"]) == 0
     res = json.loads(capsys.readouterr().out)
     assert [r["ok"] for r in res] == [False, False, False]
-    assert "solo se puede" in res[0]["message"] and "no necesitan root" in res[2]["message"]
+    assert "no se hace como root" in res[0]["message"] and "no necesitan root" in res[2]["message"]
     assert sa.helper_main(["--scan", "lynis", "rm"]) == 2
     assert sa.helper_main(["--exec", "id"]) == 2
     capsys.readouterr()
@@ -746,3 +746,205 @@ def test_vigilante_en_la_pestaña(win, env, qapp):
     assert "Vigilando" in tab.watch_label.text()
     tab.watch_chk.setChecked(False)
     assert tab.watcher is None and not tab.watch_timer.isActive()
+
+
+# ============================================== 1.35: arreglos aprobables en vez de comandos
+def test_hallazgos_con_su_arreglo(env):
+    h = {"sysctl": {"kernel/dmesg_restrict": "0", "kernel/kptr_restrict": "0"},
+         "ssh": {"permitrootlogin": "yes", "passwordauthentication": "yes", "port": "22"},
+         "unattended_upgrades": False}
+    fixes = {f["fix"]["target"] if f["fix"]["action"] != "enable_auto_updates" else "auto"
+             for f in sa.analyze_hardening(h, ssh_listening=True) if f.get("fix")}
+    assert {"kernel.dmesg_restrict=1", "kernel.kptr_restrict=1", "PermitRootLogin=no",
+            "PasswordAuthentication=no", "auto"} <= fixes
+    assert sa.analyze_firewall({"ufw_installed": True, "ufw_enabled": False}, [])[0]["fix"] == \
+        {"action": "enable_firewall", "target": ""}
+    assert sa.analyze_firewall({"ufw_installed": False}, [])[0]["fix"]["target"] == "ufw"
+    assert sa.analyze_updates({"security": ["openssl"]})[0]["fix"]["target"] == "security"
+    many = sa.parse_auth([AUTH.splitlines()[1]] * 12)
+    assert sa.analyze_auth({"events": many, "visible": True})[0]["fix"] == \
+        {"action": "block_ip", "target": "45.1.1.1"}
+    env.add_proc(11, "x", "/tmp/x", exe="/tmp/x")
+    env.add_proc(10, "bash", "bash", exe="/usr/bin/bash")
+    procs = {p["pid"]: p for p in sa.raw_processes(env, 0)}
+    assert sa.analyze_process(procs[11], env.home)[0]["fix"]["action"] == "kill_process"
+    (env.proc / "sys" / "kernel").mkdir(parents=True)
+    (env.proc / "sys" / "kernel" / "dmesg_restrict").write_text("0\n")
+    ov = make_tools(env).call("security_overview", {})
+    assert any(f.get("fix", {}).get("target") == "kernel.dmesg_restrict=1" for f in ov["findings"])
+    assert "install_tool" in ov["scanners"]["lynis"]
+
+
+def test_servicio_de_un_programa_instalado_no_alarma(env):
+    env.write("/etc/systemd/system/remotodeskd.service",
+              "[Service]\nExecStart=/opt/remotodesk/bin/remotodeskd -d\n")
+    found = sa.analyze_persistence(sa.raw_persistence(env))
+    assert [f["severity"] for f in found] == ["media"]                  # sin dpkg: no se sabe
+    env.programs["dpkg"] = lambda cmd, _i: (
+        0, "remotodesk: /opt/remotodesk/bin/remotodeskd\n" if
+        "/opt/remotodesk/bin/remotodeskd" in cmd else "", "")
+    p = sa.raw_persistence(env)
+    assert p["items"][0]["package"] == "remotodesk"
+    found = sa.analyze_persistence(p)
+    assert [f["severity"] for f in found] == ["info"] and "«remotodesk»" in found[0]["text"]
+    assert sa._exec_bin("-/usr/bin/x --y") == "/usr/bin/x"
+    assert sa._exec_bin("env FOO=1 /opt/a b") == "/opt/a"
+
+
+@pytest.fixture
+def root_env(tmp_path):
+    e = FakeEnv(tmp_path, is_root=True)
+    (e.proc / "sys" / "kernel").mkdir(parents=True)
+    for k, v in (("dmesg_restrict", "0"), ("kptr_restrict", "0")):
+        (e.proc / "sys" / "kernel" / k).write_text(v + "\n")
+
+    def sysctl(cmd, _i):
+        k, v = cmd[2].split("=")
+        (e.proc / "sys" / k.replace(".", "/")).write_text(v + "\n")
+        return 0, f"{k} = {v}\n", ""
+    e.programs["sysctl"] = sysctl
+    return e
+
+
+def test_ajustes_del_kernel_y_deshacerlos(root_env):
+    e = root_env
+    for bad in ("kernel.sysrq=1", "kernel.dmesg_restrict=0", "kernel.dmesg_restrict=1; reboot",
+                "kernel.dmesg_restrict", "fs.protected_fifos=2"):
+        with pytest.raises(sa.ActionError):
+            sa.validate_action({"type": "set_sysctl", "target": bad}, e)
+    a = sa.validate_action({"type": "set_sysctl", "target": "kernel/dmesg_restrict=1"}, e)
+    assert sa.needs_root(a, e) and a["key"] == "kernel.dmesg_restrict"
+    assert "0 → 1" in sa.run_action(a, e)
+    sa.run_action(sa.validate_action({"type": "set_sysctl", "target": "kernel.kptr_restrict=2"}, e), e)
+    conf = (e.root / sa.SYSCTL_FILE.lstrip("/")).read_text()
+    assert "kernel.dmesg_restrict = 1  # antes: 0" in conf and "kernel.kptr_restrict = 2" in conf
+    assert (e.proc / "sys" / "kernel" / "dmesg_restrict").read_text().strip() == "1"
+    sa.validate_action(a, e)                                        # se puede revalidar
+    r = sa.validate_action({"type": "revert_setting", "target": "sysctl:kernel.dmesg_restrict"}, e)
+    assert "vuelve a 0" in sa.run_action(r, e)
+    assert (e.proc / "sys" / "kernel" / "dmesg_restrict").read_text().strip() == "0"
+    assert "dmesg" not in (e.root / sa.SYSCTL_FILE.lstrip("/")).read_text()
+    with pytest.raises(sa.ActionError):
+        sa.validate_action({"type": "revert_setting", "target": "sysctl:kernel.dmesg_restrict"}, e)
+
+
+def test_activar_el_cortafuegos(root_env):
+    e = root_env
+    with pytest.raises(sa.ActionError, match="install_tool ufw"):
+        sa.validate_action({"type": "enable_firewall", "target": ""}, e)
+    e.programs["ufw"] = (0, "ok\n", "")
+    for bad in ("22/sctp", "99999", "22;reboot"):
+        with pytest.raises(sa.ActionError):
+            sa.validate_action({"type": "enable_firewall", "target": bad}, e)
+    a = sa.validate_action({"type": "enable_firewall", "target": "22/tcp, 5353/udp"}, e)
+    msg = sa.run_action(a, e)
+    cmds = [c[0][1:] for c in e.calls if c[0][0] == "ufw"]
+    assert cmds == [["default", "deny", "incoming"], ["default", "allow", "outgoing"],
+                    ["allow", "22/tcp"], ["allow", "5353/udp"], ["--force", "enable"]]
+    assert "salvo 22/tcp, 5353/udp" in msg
+
+
+def test_endurecer_ssh(root_env):
+    e = root_env
+    with pytest.raises(sa.ActionError, match="no está instalado"):
+        sa.validate_action({"type": "ssh_harden", "target": "PermitRootLogin=no"}, e)
+    e.write("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\n")
+    for bad in ("PermitRootLogin=yes", "UsePAM=no", "PermitRootLogin=no\nX 1", ""):
+        with pytest.raises(sa.ActionError):
+            sa.validate_action({"type": "ssh_harden", "target": bad}, e)
+    state = {"ok": True}
+    e.programs["sshd"] = lambda cmd, _i: (0, "", "") if state["ok"] else (255, "", "Bad config")
+    e.programs["systemctl"] = lambda cmd, _i: (0, "active\n", "") if cmd[1] == "is-active" else (0, "", "")
+    a = sa.validate_action({"type": "ssh_harden",
+                            "target": "permitrootlogin=no, PasswordAuthentication no"}, e)
+    assert a["settings"] == {"PermitRootLogin": "no", "PasswordAuthentication": "no"}
+    assert "recargado" in sa.run_action(a, e)
+    drop = e.root / sa.SSH_DROPIN.lstrip("/")
+    assert "PermitRootLogin no\nPasswordAuthentication no\n" in drop.read_text()
+    assert ["systemctl", "reload", "ssh"] in [c[0] for c in e.calls]
+    before = drop.read_text()
+    state["ok"] = False
+    with pytest.raises(sa.ActionError, match="se ha deshecho"):
+        sa.run_action(sa.validate_action({"type": "ssh_harden", "target": "MaxAuthTries=3"}, e), e)
+    assert drop.read_text() == before                              # vuelve a como estaba
+    state["ok"] = True
+    sa.run_action(sa.validate_action({"type": "revert_setting", "target": "ssh"}, e), e)
+    assert not drop.exists()
+
+
+def test_actualizar_e_instalar_herramientas(root_env):
+    e = root_env
+    e.programs["apt"] = (0, "Listing...\nopenssl/noble-security 3 amd64 [upgradable from: 2]\n"
+                            "firefox/noble-updates 1 amd64 [upgradable from: 0]\n", "")
+    e.programs["apt-get"] = (0, "1 upgraded, 0 newly installed\n", "")
+    for bad in ("nmap", "lynis; rm -rf /"):
+        with pytest.raises(sa.ActionError):
+            sa.validate_action({"type": "install_tool", "target": bad}, e)
+    with pytest.raises(sa.ActionError):
+        sa.validate_action({"type": "install_updates", "target": "openssl;reboot"}, e)
+    a = sa.validate_action({"type": "install_updates", "target": "security"}, e)
+    assert "Actualizados 1" in sa.run_action(a, e)
+    apt = [c[0] for c in e.calls if c[0][0] == "apt-get"]
+    assert apt[0][-1] == "update" and apt[1][-3:] == ["install", "--only-upgrade", "openssl"]
+    e.calls.clear()
+    sa.run_action(sa.validate_action({"type": "install_updates", "target": "all"}, e), e)
+    assert [c[0] for c in e.calls if c[0][0] == "apt-get"][1][-2:] == ["openssl", "firefox"]
+    assert "Instalado fail2ban" in sa.run_action(
+        sa.validate_action({"type": "install_tool", "target": "fail2ban"}, e), e)
+    sa.run_action(sa.validate_action({"type": "enable_auto_updates", "target": ""}, e), e)
+    assert 'Unattended-Upgrade "1"' in (e.root / "etc/apt/apt.conf.d/20auto-upgrades").read_text()
+
+
+def test_proponer_ajustes_con_avisos(env):
+    env.programs["ufw"] = (0, "", "")
+    env.write("/etc/ssh/sshd_config", "x\n")
+    (env.proc / "net" / "tcp").write_text(HEADER + tcp_line("0.0.0.0", 22, "0.0.0.0", 0, "0A", 1))
+    t = make_tools(env)
+    r = t.call("propose_action", {"action": "enable_firewall", "target": "", "reason": "x"})
+    assert r["needs_password"] and "22" in r["warning"]
+    r = t.call("propose_action", {"action": "enable_firewall", "target": "22/tcp", "reason": "x"})
+    assert "warning" not in r and r["action"] == "Activar ufw: bloquear lo que entra salvo 22/tcp"
+    r = t.call("propose_action", {"action": "ssh_harden", "target": "PasswordAuthentication=no",
+                                  "reason": "x"})
+    assert "tú tampoco" in r["warning"]
+    (env.proc / "sys" / "kernel").mkdir(parents=True)
+    (env.proc / "sys" / "kernel" / "dmesg_restrict").write_text("0\n")
+    r = t.call("propose_action", {"action": "set_sysctl", "target": "kernel.dmesg_restrict=1",
+                                  "reason": "x"})
+    assert r["action"] == "Poner kernel.dmesg_restrict = 1 (permanente)"
+    seen = {}
+
+    def helper(args, stdin=None, timeout=0):
+        seen["timeout"], seen["acts"] = timeout, json.loads(stdin)
+        return json.dumps([{"ok": True, "message": "ok"}] * len(seen["acts"]))
+    t.call("propose_action", {"action": "install_tool", "target": "lynis", "reason": "x"})
+    done, errors = st.apply_security(t.plan, env, helper)
+    assert errors == [] and len(done) == 5 and seen["timeout"] == 7200
+    assert [a["type"] for a in seen["acts"]][-1] == "install_tool"
+    assert all("target" in a for a in seen["acts"])
+    p = st.sec_system_prompt()
+    assert "LLAMA TÚ a full_audit" in p and "TAMPOCO MANDAS AL USUARIO" in p
+
+
+def test_ayudante_root_valida_los_ajustes(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps(
+        [{"type": "set_sysctl", "target": "kernel.sysrq=1"},
+         {"type": "install_tool", "target": "netcat"}])))
+    assert sa.helper_main(["--act"]) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert [r["ok"] for r in res] == [False, False]
+    assert "no permitido" in res[0]["message"] and "herramientas de seguridad" in res[1]["message"]
+
+
+def test_insiste_en_proponer_en_vez_de_dar_comandos(win, monkeypatch):
+    tab = win.system_assistant
+    sent = []
+    monkeypatch.setattr(tab, "_start_turn", lambda text, **k: sent.append((text, k)))
+    tab._sys_nudged = False
+    assert not tab._sys_nudge("Tu sistema está bien.", [])
+    assert not tab._sys_nudge("Ejecuta `sudo sysctl -w kernel.dmesg_restrict=1`", [{"id": 1}])
+    assert tab._sys_nudge("Ejecuta:\n```bash\nsudo nano /etc/sysctl.conf\n```", [])
+    from PySide6.QtWidgets import QApplication
+    QApplication.processEvents()
+    assert len(sent) == 1 and "propose_action" in sent[0][0] and sent[0][1]["shown"]
+    assert not tab._sys_nudge("sudo apt install x", [])                # solo una vez

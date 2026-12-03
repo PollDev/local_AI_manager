@@ -55,9 +55,9 @@ class Env:
     def which(self, name: str) -> str | None:
         return shutil.which(name, path=SAFE_PATH + ":" + os.environ.get("PATH", ""))
 
-    def run(self, cmd: list[str], timeout: float = 30, stdin: str | None = None
-            ) -> tuple[int, str, str]:
-        env = {"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C"}
+    def run(self, cmd: list[str], timeout: float = 30, stdin: str | None = None,
+            extra_env: dict | None = None) -> tuple[int, str, str]:
+        env = {"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C", **(extra_env or {})}
         for k in ("HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "USER", "LOGNAME"):
             if os.environ.get(k):
                 env[k] = os.environ[k]
@@ -273,7 +273,10 @@ def analyze_process(p: dict, home: Path) -> list[dict]:
 
     def add(sev, text):
         out.append(finding(sev, "procesos", f"PID {p['pid']} ({p['name']}): {text}",
-                           pid=p["pid"]))
+                           pid=p["pid"], **({"fix": {"action": "kill_process",
+                                                     "target": str(p["pid"]),
+                                                     "note": "compruébalo antes con process_info"}}
+                                            if sev == "alta" else {})))
     in_tmp = any(exe.startswith(d) for d in SUSPICIOUS_DIRS)
     appimage = exe.startswith("/tmp/.mount_")
     if in_tmp and not appimage:
@@ -588,11 +591,13 @@ def analyze_auth(a: dict) -> list[dict]:
         if d["accepted_after"]:
             out.append(finding("alta", "accesos", f"{d['ip']} falló {d['failures']} veces al "
                                f"entrar por SSH y DESPUÉS ENTRÓ (usuarios: {users}). Si no "
-                               "eras tú, es una intrusión.", ip=d["ip"]))
+                               "eras tú, es una intrusión.", ip=d["ip"],
+                               fix={"action": "block_ip", "target": d["ip"]}))
         elif d["failures"] >= 10:
             out.append(finding("alta" if is_public_ip(d["ip"]) else "media", "accesos",
                                f"Ataque de fuerza bruta por SSH desde {d['ip']}: {d['failures']} "
-                               f"intentos fallidos (usuarios: {users})", ip=d["ip"]))
+                               f"intentos fallidos (usuarios: {users})", ip=d["ip"],
+                               fix={"action": "block_ip", "target": d["ip"]}))
         elif d["failures"] >= 3:
             out.append(finding("media", "accesos", f"{d['failures']} intentos fallidos de entrar "
                                f"por SSH desde {d['ip']} (usuarios: {users})", ip=d["ip"]))
@@ -733,6 +738,20 @@ def raw_persistence(env: Env) -> dict:
         for n, line in enumerate((_read(f) or "").splitlines(), 1):
             if SUSP_LINE.search(line) and not line.lstrip().startswith("#"):
                 add("shell", "sistema", f, line.strip(), line=n)
+    look = {}
+    for it in items:
+        if it["kind"] in ("autostart", "systemd"):
+            paths = [it["path"]] if it["scope"] != "usuario" else []
+            b = _exec_bin(it["command"], env)
+            if b:
+                paths.append(b)
+            look[id(it)] = paths
+    pk = package_of(env, sorted({p for ps in look.values() for p in ps}))
+    for it in items:
+        for path in look.get(id(it), []):
+            if path in pk:
+                it["package"] = pk[path]
+                break
     preload = _read(env.path("/etc/ld.so.preload"))
     keys = []
     key_files = [home / ".ssh" / "authorized_keys", home / ".ssh" / "authorized_keys2"]
@@ -760,8 +779,20 @@ def analyze_persistence(p: dict, recent_days: float = 14, now: float | None = No
         if it.get("disabled"):
             continue
         if SUSP_LINE.search(cmd) or MINER_RE.search(cmd):
+            fix = None
+            if it["kind"] == "autostart":
+                fix = {"action": "disable_autostart", "target": it["path"]}
+            elif it["kind"] == "systemd" and it.get("unit"):
+                fix = {"action": "disable_service", "target": it["unit"],
+                       "scope": "system" if it["scope"] == "sistema" else "user"}
             out.append(finding("alta", "arranque", f"{where}: ejecuta algo sospechoso: {cmd}",
-                               path=it["path"]))
+                               path=it["path"], **({"fix": fix} if fix else {})))
+        elif it.get("package"):
+            if age is not None and age <= recent_days:
+                out.append(finding("info", "arranque", f"{where}: es del programa instalado "
+                                   f"«{it['package']}» (paquete del sistema), cambiado hace {age} "
+                                   "días, seguramente al instalarlo o actualizarlo. Normal si lo "
+                                   "instalaste tú.", path=it["path"], package=it["package"]))
         elif it["kind"] == "shell":
             out.append(finding("media", "arranque", f"{where}, línea {it.get('line')}: {cmd}",
                                path=it["path"]))
@@ -814,7 +845,8 @@ def analyze_firewall(fw: dict, exposed_ports: list[int]) -> list[dict]:
     if active:
         if fw.get("default_incoming") == "allow":
             return [finding("media", "cortafuegos", "ufw está activo pero deja ENTRAR todo por "
-                            "defecto (default allow incoming)")]
+                            "defecto (default allow incoming)",
+                            fix={"action": "enable_firewall", "target": ""})]
         return [finding("info", "cortafuegos", "Cortafuegos activo ("
                         + ("ufw" if fw.get("ufw_enabled") else "firewalld") + ")")]
     if fw.get("nft_chains"):
@@ -823,13 +855,16 @@ def analyze_firewall(fw: dict, exposed_ports: list[int]) -> list[dict]:
     ports = ", ".join(str(p) for p in sorted(set(exposed_ports))[:8])
     if not fw.get("ufw_installed"):
         txt = "No hay cortafuegos instalado (ufw)."
+        fix = {"action": "install_tool", "target": "ufw", "then": "enable_firewall"}
     else:
         txt = "El cortafuegos (ufw) está DESACTIVADO."
+        fix = {"action": "enable_firewall", "target": ""}
     if exposed_ports:
         return [finding("alta", "cortafuegos", txt + f" Y hay servicios abiertos a la red "
-                        f"(puertos {ports}): cualquiera de tu red puede intentar conectarse.")]
+                        f"(puertos {ports}): cualquiera de tu red puede intentar conectarse.",
+                        fix=fix)]
     return [finding("media", "cortafuegos", txt + " Ahora no hay nada escuchando en la red, "
-                    "pero conviene activarlo (sudo ufw enable).")]
+                    "pero conviene activarlo.", fix=fix)]
 
 
 # ============================================================== actualizaciones
@@ -866,14 +901,17 @@ def analyze_updates(u: dict) -> list[dict]:
         names = ", ".join(sec[:8]) + ("…" if len(sec) > 8 else "")
         out.append(finding("alta" if len(sec) >= 10 or any("linux-image" in s for s in sec)
                            else "media", "actualizaciones",
-                           f"{len(sec)} actualizaciones de SEGURIDAD pendientes ({names})"))
+                           f"{len(sec)} actualizaciones de SEGURIDAD pendientes ({names})",
+                           fix={"action": "install_updates", "target": "security"}))
     elif u.get("n_upgradable"):
         out.append(finding("baja", "actualizaciones", f"{u['n_upgradable']} actualizaciones "
-                           "pendientes (ninguna marcada como de seguridad)"))
+                           "pendientes (ninguna marcada como de seguridad)",
+                           fix={"action": "install_updates", "target": "all"}))
     days = u.get("last_update_days")
     if days is not None and days > 14:
         out.append(finding("media", "actualizaciones", f"La lista de paquetes no se actualiza "
-                           f"desde hace {days:.0f} días: puede haber más actualizaciones de las que se ven."))
+                           f"desde hace {days:.0f} días: puede haber más actualizaciones de las que se ven.",
+                           fix={"action": "install_updates", "target": "security"}))
     if u.get("reboot_required"):
         out.append(finding("baja", "actualizaciones", "Hay que reiniciar para terminar de "
                            "aplicar actualizaciones (p. ej. del kernel)."))
@@ -881,6 +919,8 @@ def analyze_updates(u: dict) -> list[dict]:
 
 
 # ============================================================== endurecimiento
+SYSCTL_REC = {"kernel/kptr_restrict": "1", "kernel/yama/ptrace_scope": "1",
+              "kernel/unprivileged_bpf_disabled": "2"}
 SYSCTL_CHECKS = [
     ("kernel/randomize_va_space", "2", "media", "ASLR (aleatorizar la memoria) no está al máximo"),
     ("fs/protected_symlinks", "1", "media", "protección de enlaces simbólicos desactivada"),
@@ -918,25 +958,44 @@ def _scan_suid(base: Path, depth: int, found: list, counter: list):
                           "mode": oct(st.st_mode & 0o7777)})
 
 
-def package_owners(env: Env, paths: list[str]) -> set[str]:
-    """Rutas que pertenecen a un paquete (dpkg -S), también con /usr fusionado."""
+def package_of(env: Env, paths: list[str]) -> dict[str, str]:
+    """Paquete de cada ruta que pertenezca a uno (dpkg -S), también con /usr fusionado."""
     if not paths or not env.which("dpkg"):
-        return set()
+        return {}
     alt = {}
     for p in paths:
         for a in (p, p.replace("/usr/bin/", "/bin/").replace("/usr/sbin/", "/sbin/"),
                   re.sub(r"^/(s?bin)/", r"/usr/\1/", p)):
             alt[a] = p
-    owned = set()
+    owned = {}
     keys = list(alt)
     for i in range(0, len(keys), 200):
         _rc, out, _ = env.run(["dpkg", "-S"] + keys[i:i + 200], timeout=30)
         for line in out.splitlines():
             if ": " in line:
-                for f in line.split(": ", 1)[1].split(", "):
+                pkg, files = line.split(": ", 1)
+                for f in files.split(", "):
                     if f.strip() in alt:
-                        owned.add(alt[f.strip()])
+                        owned[alt[f.strip()]] = pkg.split(":")[0].split(",")[0].strip()
     return owned
+
+
+def package_owners(env: Env, paths: list[str]) -> set[str]:
+    return set(package_of(env, paths))
+
+
+def _exec_bin(cmd: str, env: Env | None = None) -> str | None:
+    """Programa que lanza una línea Exec= o ExecStart= (sin prefijos de systemd ni variables)."""
+    for tok in cmd.replace(";", " ").split():
+        tok = tok.lstrip("-@+!:").strip("'\"")
+        if not tok or "=" in tok.split("/")[0] or tok in ("env", "/usr/bin/env"):
+            continue
+        if tok.startswith("/"):
+            return tok
+        if env is not None and re.match(r"^[\w.+-]+$", tok):
+            return env.which(tok)
+        return None
+    return None
 
 
 def raw_hardening(env: Env) -> dict:
@@ -1008,17 +1067,22 @@ def analyze_hardening(h: dict, ssh_listening: bool) -> list[dict]:
     if ssh and ssh_listening:
         if ssh["permitrootlogin"].lower() == "yes":
             out.append(finding("alta", "sistema", "SSH está abierto y deja entrar a root con "
-                               "contraseña (PermitRootLogin yes)"))
+                               "contraseña (PermitRootLogin yes)",
+                               fix={"action": "ssh_harden", "target": "PermitRootLogin=no"}))
         if ssh["passwordauthentication"].lower() == "yes":
             out.append(finding("media", "sistema", "SSH está abierto y acepta contraseñas: mejor "
-                               "solo claves (PasswordAuthentication no) o cerrarlo si no lo usas"))
+                               "solo claves (PasswordAuthentication no) o cerrarlo si no lo usas",
+                               fix={"action": "ssh_harden", "target": "PasswordAuthentication=no",
+                                    "note": "solo si entras con clave SSH; si no, desactiva el servicio ssh"}))
     for key, want, sev, text in SYSCTL_CHECKS:
         v = h.get("sysctl", {}).get(key)
         if v is None:
             continue
         bad = (v != want) if want else (v == "0")
         if bad:
-            out.append(finding(sev, "sistema", f"{text} ({key.replace('/', '.')} = {v})"))
+            dotted = key.replace("/", ".")
+            out.append(finding(sev, "sistema", f"{text} ({dotted} = {v})", fix={
+                "action": "set_sysctl", "target": f"{dotted}={want or SYSCTL_REC[key]}"}))
     if h.get("apparmor") is False:
         out.append(finding("media", "sistema", "AppArmor está desactivado"))
     for f in h.get("suid_unusual", []):
@@ -1030,7 +1094,8 @@ def analyze_hardening(h: dict, ssh_listening: bool) -> list[dict]:
                            f"{f['path']} (de {f['owner']})", path=f["path"]))
     if h.get("unattended_upgrades") is False:
         out.append(finding("baja", "actualizaciones", "Las actualizaciones automáticas de "
-                           "seguridad están desactivadas"))
+                           "seguridad están desactivadas",
+                           fix={"action": "enable_auto_updates", "target": ""}))
     return out
 
 
@@ -1312,6 +1377,258 @@ QID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 class ActionError(Exception):
     pass
 
+# ------------------------------------------------- ajustes del sistema (con root)
+SYSCTL_SAFE = {
+    "kernel.dmesg_restrict": {"1"}, "kernel.kptr_restrict": {"1", "2"},
+    "kernel.randomize_va_space": {"2"}, "fs.protected_symlinks": {"1"},
+    "fs.protected_hardlinks": {"1"}, "fs.protected_fifos": {"1", "2"},
+    "fs.protected_regular": {"1", "2"}, "kernel.yama.ptrace_scope": {"1", "2"},
+    "kernel.unprivileged_bpf_disabled": {"1", "2"},
+    "net.ipv4.conf.all.accept_redirects": {"0"}, "net.ipv4.conf.default.accept_redirects": {"0"},
+    "net.ipv6.conf.all.accept_redirects": {"0"}, "net.ipv4.conf.all.send_redirects": {"0"},
+    "net.ipv4.tcp_syncookies": {"1"}, "net.ipv4.conf.all.log_martians": {"1"}}
+SYSCTL_FILE = "/etc/sysctl.d/99-local-ai-manager.conf"
+SSH_DROPIN = "/etc/ssh/sshd_config.d/00-local-ai-manager.conf"
+SSH_SAFE = {"permitrootlogin": ("PermitRootLogin", {"no", "prohibit-password"}),
+            "passwordauthentication": ("PasswordAuthentication", {"no"}),
+            "permitemptypasswords": ("PermitEmptyPasswords", {"no"}),
+            "kbdinteractiveauthentication": ("KbdInteractiveAuthentication", {"no"}),
+            "x11forwarding": ("X11Forwarding", {"no"}),
+            "maxauthtries": ("MaxAuthTries", {"3", "4", "5"})}
+TOOLS_SAFE = {"lynis", "rkhunter", "chkrootkit", "clamav", "clamav-daemon", "ufw", "fail2ban",
+              "unattended-upgrades", "apparmor-utils"}
+PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]{0,99}$")
+AUTO_UPGRADES = ('APT::Periodic::Update-Package-Lists "1";\n'
+                 'APT::Periodic::Unattended-Upgrade "1";\n')
+APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
+SETTING_ACTIONS = ("set_sysctl", "enable_firewall", "ssh_harden", "install_updates",
+                   "install_tool", "enable_auto_updates", "revert_setting")
+
+
+def _parse_ports(txt: str) -> list[dict]:
+    out = []
+    for part in re.split(r"[,\s]+", str(txt or "").strip()):
+        if not part:
+            continue
+        m = re.match(r"^(\d{1,5})(?:/(tcp|udp))?$", part.lower())
+        if not m or not 1 <= int(m.group(1)) <= 65535:
+            raise ActionError(f"puerto no válido: {part} (p. ej. 22/tcp)")
+        out.append({"port": int(m.group(1)), "proto": m.group(2) or "tcp"})
+    if len(out) > 20:
+        raise ActionError("demasiados puertos")
+    return out
+
+
+def _managed_sysctl(env: Env) -> dict[str, tuple[str, str | None]]:
+    """Ajustes del archivo de la app: clave → (valor, valor de antes)."""
+    out = {}
+    for line in (_read(env.path(SYSCTL_FILE)) or "").splitlines():
+        m = re.match(r"^\s*([\w.]+)\s*=\s*(\S+)\s*(?:#\s*antes:\s*(\S+))?", line)
+        if m:
+            out[m.group(1)] = (m.group(2), m.group(3))
+    return out
+
+
+def _write_sysctl(env: Env, items: dict):
+    f = env.path(SYSCTL_FILE)
+    if not items:
+        f.unlink(missing_ok=True)
+        return
+    f.parent.mkdir(parents=True, exist_ok=True)
+    body = "# Ajustes de seguridad aprobados en Local AI Manager (asistente de Sistemas)\n" + \
+        "".join(f"{k} = {v}" + (f"  # antes: {old}" if old is not None else "") + "\n"
+                for k, (v, old) in sorted(items.items()))
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(body)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, f)
+
+
+def _ssh_dropin(env: Env) -> dict[str, str]:
+    out = {}
+    for line in (_read(env.path(SSH_DROPIN)) or "").splitlines():
+        m = re.match(r"^\s*(\w+)\s+(\S+)", line)
+        if m and not line.lstrip().startswith("#"):
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def _apt(env: Env, args: list[str], timeout: float = 3600) -> tuple[int, str]:
+    rc, out, err = env.run(["apt-get", "-y", "-o", "Dpkg::Options::=--force-confold",
+                            "-o", "Dpkg::Options::=--force-confdef"] + args,
+                           timeout=timeout, extra_env=APT_ENV)
+    return rc, (out + err)
+
+
+def _security_upgradable(env: Env) -> list[str]:
+    rc, txt, _ = env.run(["apt", "list", "--upgradable"], timeout=120)
+    return [m.group(1) for m in re.finditer(r"^([^/\s]+)/(\S*-security\S*)\s", txt, re.M)]
+
+
+def _all_upgradable(env: Env) -> list[str]:
+    rc, txt, _ = env.run(["apt", "list", "--upgradable"], timeout=120)
+    return [m.group(1) for m in re.finditer(r"^([^/\s]+)/\S+\s", txt, re.M)]
+
+
+def _validate_setting(a: dict, env: Env) -> dict:
+    t = a["type"]
+    target = str(a.get("target", "") if a.get("target") is not None else "").strip()
+    if t == "set_sysctl":
+        key, sep, val = target.replace("/", ".").partition("=")
+        key, val = key.strip(), val.strip()
+        if not sep or key not in SYSCTL_SAFE:
+            raise ActionError("ajuste del kernel no permitido; valen: " + ", ".join(sorted(SYSCTL_SAFE)))
+        if val not in SYSCTL_SAFE[key]:
+            raise ActionError(f"valor no permitido para {key}: {'/'.join(sorted(SYSCTL_SAFE[key]))}")
+        if not (env.proc / "sys" / key.replace(".", "/")).exists():
+            raise ActionError(f"este kernel no tiene {key}")
+        return {"type": t, "target": target, "key": key, "value": val}
+    if t == "enable_firewall":
+        if not env.which("ufw"):
+            raise ActionError("ufw no está instalado: propón antes install_tool ufw")
+        return {"type": t, "target": target, "allow": _parse_ports(target)}
+    if t == "ssh_harden":
+        if not env.path("/etc/ssh/sshd_config").exists():
+            raise ActionError("el servidor SSH no está instalado: no hay nada que endurecer")
+        settings = {}
+        for part in re.split(r"[,;]+", target):
+            if not part.strip():
+                continue
+            k, _sep, v = re.sub(r"\s*[=\s]\s*", "=", part.strip(), count=1).partition("=")
+            name = SSH_SAFE.get(k.strip().lower())
+            if not name or v.strip().lower() not in {x.lower() for x in name[1]}:
+                raise ActionError(f"ajuste de SSH no permitido: {part.strip()} (valen: " +
+                                  ", ".join(f"{n}={'/'.join(sorted(vs))}" for n, vs in SSH_SAFE.values()) + ")")
+            settings[name[0]] = next(x for x in name[1] if x.lower() == v.strip().lower())
+        if not settings:
+            raise ActionError("di qué ajuste de SSH (p. ej. PermitRootLogin=no)")
+        return {"type": t, "target": target, "settings": settings}
+    if t == "install_updates":
+        if target in ("", "security", "seguridad"):
+            return {"type": t, "target": target, "packages": "security"}
+        if target in ("all", "todas", "todo"):
+            return {"type": t, "target": target, "packages": "all"}
+        pkgs = [x for x in re.split(r"[,\s]+", target) if x]
+        bad = [x for x in pkgs if not PKG_RE.match(x)]
+        if bad or not pkgs or len(pkgs) > 200:
+            raise ActionError(f"nombres de paquete no válidos: {', '.join(bad)[:100]}")
+        return {"type": t, "target": target, "packages": sorted(set(pkgs))}
+    if t == "install_tool":
+        if target not in TOOLS_SAFE:
+            raise ActionError("solo se instalan herramientas de seguridad: " + ", ".join(sorted(TOOLS_SAFE)))
+        return {"type": t, "target": target, "package": target}
+    if t == "enable_auto_updates":
+        return {"type": t, "target": target}
+    if t == "revert_setting":
+        if target == "ssh":
+            if not env.path(SSH_DROPIN).exists():
+                raise ActionError("no hay ajustes de SSH de la app que deshacer")
+            return {"type": t, "target": target, "what": "ssh"}
+        key = target.removeprefix("sysctl:").replace("/", ".").strip()
+        if key not in _managed_sysctl(env):
+            raise ActionError("no hay ningún ajuste de la app con ese nombre (sysctl:clave o ssh)")
+        return {"type": t, "target": target, "what": "sysctl", "key": key}
+    raise ActionError(f"acción desconocida: {t}")
+
+
+def _run_setting(a: dict, env: Env) -> str:
+    t = a["type"]
+    if t == "set_sysctl":
+        k, v = a["key"], a["value"]
+        cur = (_read(env.proc / "sys" / k.replace(".", "/")) or "").strip() or None
+        items = _managed_sysctl(env)
+        old = items[k][1] if k in items else cur
+        items[k] = (v, old if old != v else None)
+        _write_sysctl(env, items)
+        rc, out, err = env.run(["sysctl", "-w", f"{k}={v}"], timeout=15)
+        if rc != 0:
+            raise ActionError(f"sysctl falló: {(err or out).strip()[:200]}")
+        return f"{k}: {cur} → {v} (y queda así al reiniciar, en {SYSCTL_FILE})."
+    if t == "revert_setting" and a["what"] == "sysctl":
+        items = _managed_sysctl(env)
+        _v, old = items.pop(a["key"])
+        _write_sysctl(env, items)
+        if old is not None:
+            env.run(["sysctl", "-w", f"{a['key']}={old}"], timeout=15)
+        return f"Deshecho {a['key']}" + (f": vuelve a {old}." if old is not None else ".")
+    if t == "enable_firewall":
+        cmds = [["ufw", "default", "deny", "incoming"], ["ufw", "default", "allow", "outgoing"]]
+        cmds += [["ufw", "allow", f"{p['port']}/{p['proto']}"] for p in a["allow"]]
+        cmds.append(["ufw", "--force", "enable"])
+        for cmd in cmds:
+            rc, out, err = env.run(cmd, timeout=60)
+            if rc != 0:
+                raise ActionError(f"«{' '.join(cmd)}» falló: {(err or out).strip()[:200]}")
+        kept = ", ".join(f"{p['port']}/{p['proto']}" for p in a["allow"])
+        return ("Cortafuegos activado: bloquea todo lo que entra" +
+                (f" salvo {kept}" if kept else "") + " y deja salir todo. Se mantiene al reiniciar.")
+    if t == "ssh_harden" or (t == "revert_setting" and a["what"] == "ssh"):
+        f = env.path(SSH_DROPIN)
+        before = _read(f)
+        if t == "ssh_harden":
+            cur = _ssh_dropin(env)
+            cur.update(a["settings"])
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("# Ajustes de seguridad aprobados en Local AI Manager\n" +
+                         "".join(f"{k} {v}\n" for k, v in cur.items()))
+            os.chmod(f, 0o644)
+        else:
+            f.unlink(missing_ok=True)
+        sshd = env.which("sshd") or "/usr/sbin/sshd"
+        rc, out, err = env.run([sshd, "-t"], timeout=20)
+        if rc != 0:
+            if before is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_text(before)
+            raise ActionError(f"la configuración de SSH no es válida y se ha deshecho: "
+                              f"{(err or out).strip()[:200]}")
+        reloaded = False
+        for unit in ("ssh", "sshd"):
+            rc, st, _ = env.run(["systemctl", "is-active", unit], timeout=10)
+            if st.strip() == "active":
+                env.run(["systemctl", "reload", unit], timeout=30)
+                reloaded = True
+                break
+        what = ", ".join(f"{k} {v}" for k, v in a.get("settings", {}).items())
+        return ((f"SSH: {what}" if t == "ssh_harden" else "Deshechos los ajustes de SSH de la app")
+                + (" (recargado; las sesiones abiertas siguen)." if reloaded else
+                   " (el servicio no está en marcha: se aplica cuando arranque)."))
+    if t == "install_updates":
+        rc, out = _apt(env, ["update"], timeout=900)
+        if rc != 0:
+            raise ActionError(f"apt-get update falló: {out.strip()[-200:]}")
+        pkgs = a["packages"]
+        if pkgs == "security":
+            pkgs = _security_upgradable(env)
+        elif pkgs == "all":
+            pkgs = _all_upgradable(env)
+        if not pkgs:
+            return "No hay actualizaciones pendientes de ese tipo."
+        rc, out = _apt(env, ["install", "--only-upgrade"] + pkgs)
+        if rc != 0:
+            raise ActionError(f"apt-get falló: {out.strip()[-300:]}")
+        m = re.search(r"(\d+) upgraded", out)
+        reboot = env.path("/var/run/reboot-required").exists()
+        return (f"Actualizados {m.group(1) if m else len(pkgs)} paquetes" +
+                (" (hay que reiniciar para terminar)." if reboot else "."))
+    if t in ("install_tool", "enable_auto_updates"):
+        pkg = a.get("package", "unattended-upgrades")
+        if t == "install_tool" or not env.which("unattended-upgrade"):
+            _apt(env, ["update"], timeout=900)
+            rc, out = _apt(env, ["install", "--no-install-recommends", pkg], timeout=1800)
+            if rc != 0:
+                raise ActionError(f"no se pudo instalar {pkg}: {out.strip()[-200:]}")
+        if t == "install_tool":
+            return f"Instalado {pkg}."
+        f = env.path("/etc/apt/apt.conf.d/20auto-upgrades")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(AUTO_UPGRADES)
+        os.chmod(f, 0o644)
+        return "Actualizaciones automáticas de seguridad activadas (unattended-upgrades)."
+    raise ActionError(f"acción desconocida: {t}")
+
+
 
 def quarantine_dir(env: Env) -> Path:
     return env.home / ".local" / "share" / APP_ID / "quarantine"
@@ -1402,6 +1719,8 @@ def validate_action(a: dict, env: Env) -> dict:
         if not QID_RE.match(qid) or not (quarantine_dir(env) / qid / "meta.json").is_file():
             raise ActionError("no hay nada en la cuarentena con ese id")
         return {"type": t, "id": qid}
+    if t in SETTING_ACTIONS:
+        return _validate_setting(a, env)
     raise ActionError(f"acción desconocida: {t}")
 
 
@@ -1412,7 +1731,7 @@ def needs_root(a: dict, env: Env) -> bool:
         return True
     if a["type"] == "disable_service":
         return a["scope"] == "system"
-    return False
+    return a["type"] in SETTING_ACTIONS
 
 
 def _new_qdir(env: Env) -> tuple[str, Path]:
@@ -1543,6 +1862,8 @@ def run_action(a: dict, env: Env, reason: str = "") -> str:
             os.chmod(orig, int(meta["mode"], 8))
         shutil.rmtree(d)
         return f"Restaurado {orig} (id {a['id']})."
+    if t in SETTING_ACTIONS:
+        return _run_setting(a, env)
     raise ActionError(f"acción desconocida: {t}")
 
 
@@ -1576,7 +1897,7 @@ def list_quarantine(env: Env) -> list[dict]:
     return out
 
 
-ROOT_ACTIONS = ("kill", "block_ip", "disable_service")
+ROOT_ACTIONS = ("kill", "block_ip", "disable_service") + SETTING_ACTIONS
 
 
 # ================================================================== ayudante
@@ -1603,8 +1924,8 @@ def helper_main(argv: list[str]) -> int:
         for item in req if isinstance(req, list) else []:
             try:
                 if not isinstance(item, dict) or item.get("type") not in ROOT_ACTIONS:
-                    raise ActionError("como root solo se puede terminar procesos, bloquear "
-                                      "IP y desactivar servicios del sistema")
+                    raise ActionError("eso no se hace como root (solo procesos, IP, servicios "
+                                      "del sistema y los ajustes de seguridad de la lista)")
                 a = validate_action(item, env)
                 if a["type"] == "disable_service" and a["scope"] != "system":
                     raise ActionError("los servicios de usuario no necesitan root")

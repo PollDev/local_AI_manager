@@ -1871,6 +1871,7 @@ class AssistantTab(SystemTabMixin, QWidget):
             self.tools.auto_used = 0
             self.tools.checkpoint = None
             self._auto_continues = 0
+            self._sys_nudged = False
         if self.mode == "system":
             prompt = nm_systools.sec_system_prompt(
                 self.tools.fresh_root(), bool(self.scfg.get("watch"))) + \
@@ -1934,6 +1935,8 @@ class AssistantTab(SystemTabMixin, QWidget):
             self._chat("error", "⚠ El asistente habla de aprobar un plan, pero no ha propuesto "
                                 "ningún cambio: el plan está vacío. Pídele que lo proponga (o, "
                                 "en modo autónomo, que lo ejecute).")
+        if self.mode == "system" and self._sys_nudge(last, new):
+            return
         if self._auto_continue(last, new):
             return
         if self.tools.checkpoint and self.tools.auto_used:
