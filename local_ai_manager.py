@@ -296,10 +296,12 @@ class MainWindow(QMainWindow):
         root.addStretch()
         self.assistant = AssistantTab(self, mode="files")
         self.blender_assistant = AssistantTab(self, mode="blender")
+        self.system_assistant = AssistantTab(self, mode="system")
         self.tabs = QTabWidget()
         self.tabs.addTab(central, "Servidor")
         self.tabs.addTab(self.assistant, "Asistente de archivos")
         self.tabs.addTab(self.blender_assistant, "Asistente de Blender")
+        self.tabs.addTab(self.system_assistant, "Sistemas")
         self.commands = CommandsTab(self)
         # atajo global de la propia app (X11): mantener pulsado para hablar
         self._hk_signals = _HotkeySignals(self)
@@ -312,6 +314,7 @@ class MainWindow(QMainWindow):
         self.voice = VoiceTab(self)                  # toda la configuración de la voz
         self.voice.changed.connect(self.assistant.on_voice_changed)
         self.voice.changed.connect(self.blender_assistant.on_voice_changed)
+        self.voice.changed.connect(self.system_assistant.on_voice_changed)
         self.tabs.addTab(self.voice, "Voz")
         self.tabs.currentChanged.connect(
             lambda _i: self.voice.stop_test() if self.tabs.currentWidget() is not self.voice
@@ -938,6 +941,7 @@ class MainWindow(QMainWindow):
             self.stop_server(blocking=True)
         self.assistant.shutdown()
         self.blender_assistant.shutdown()
+        self.system_assistant.shutdown()
         self.hotkey.stop()
         self.voice.shutdown()
         self._save_profile()

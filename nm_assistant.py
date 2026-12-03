@@ -31,6 +31,8 @@ import nm_keys
 import nm_vad
 import nm_policy
 import nm_sandbox
+import nm_systools
+from nm_system_ui import SystemTabMixin
 from nm_vision import VisionClient
 from nm_filetools import (BLENDER_TOOLS, TOOLS_SCHEMA, FileTools, apply_plan, diff_stats, load_undo,
                           precheck_plan, short, undo_last, unified_diff)
@@ -359,6 +361,8 @@ def default_folders() -> list[dict]:
 
 
 def summarize(name: str, args: dict, res: dict) -> str:
+    if name in nm_systools.SEC_TOOL_NAMES:
+        return nm_systools.summarize_sec(name, args, res)
     target = short(args.get("path") or args.get("folder") or "")
     if "error" in res:
         return f"{name}({target}) ✗ {res['error']}"
@@ -849,13 +853,13 @@ class CodeDialog(QDialog):
         lay.addWidget(bb)
 
 
-class AssistantTab(QWidget):
+class AssistantTab(SystemTabMixin, QWidget):
     blenderStatus = Signal(object)          # dict de ping o None
     def __init__(self, win, mode: str = "files"):
         super().__init__()
         self.win = win
         self.cfg = win.cfg
-        self.mode = mode                          # "files" o "blender"
+        self.mode = mode                          # "files", "blender" o "system"
         acfg = self.cfg.setdefault("assistant", {})
         if not acfg.get("folders"):
             acfg["folders"] = default_folders()
@@ -867,6 +871,8 @@ class AssistantTab(QWidget):
         self._auto_continues = 0
         if mode == "blender":
             self.tools.allowed = BLENDER_TAB_TOOLS
+        elif mode == "system":
+            self._init_system()                   # SecTools en vez de FileTools
         else:
             self.tools.allowed = {t["function"]["name"] for t in TOOLS_SCHEMA} - BLENDER_TOOLS
         self._build_ui()
@@ -879,12 +885,16 @@ class AssistantTab(QWidget):
             self.blender_timer.timeout.connect(self._check_blender)
             self.blender_timer.start()
             QTimer.singleShot(500, self._check_blender)
+        if mode == "system":
+            self._start_system()
 
     # ------------------------------------------------------------- UI
     def _build_ui(self):
         lay = QVBoxLayout(self)
         if self.mode == "blender":
             lay.addWidget(self._build_blender_header())
+        elif self.mode == "system":
+            lay.addWidget(self._build_system_header())
         else:
             lay.addWidget(self._build_folder_box())
         split = self._build_chat_and_plan()
@@ -925,6 +935,8 @@ class AssistantTab(QWidget):
         row = QHBoxLayout()
         self.input = QLineEdit(placeholderText=(
             "Ej.: añade un hueso en cada vértice del cubo" if self.mode == "blender" else
+            "Ej.: ¿hay algún proceso sospechoso o alguien intentando entrar?"
+            if self.mode == "system" else
             "Ej.: ordena las imágenes de Descargas en carpetas por año"))
         self.input.returnPressed.connect(self.send)
         self.send_btn = QPushButton("Enviar")
@@ -987,6 +999,15 @@ class AssistantTab(QWidget):
             self.activity_list.itemDoubleClicked.connect(self._show_activity)
             al.addWidget(self.activity_list)
             self.bottom_tabs.addTab(act_w, "Actividad")
+            split.addWidget(self.bottom_tabs)
+        elif self.mode == "system":
+            self.undo_btn.hide()                 # se restaura desde la cuarentena
+            self.table.setHorizontalHeaderLabels(["", "Acción", "Qué", "Motivo"])
+            self.plan_hint = QLabel("<span style='color:#888'>🔑 = pide tu contraseña</span>")
+            brow.insertWidget(2, self.plan_hint)
+            self.bottom_tabs = QTabWidget()
+            self.bottom_tabs.addTab(plan_w, "Plan")
+            self.bottom_tabs.addTab(self._build_alerts_tab(), "Avisos")
             split.addWidget(self.bottom_tabs)
         else:
             split.addWidget(plan_w)
@@ -1688,6 +1709,8 @@ class AssistantTab(QWidget):
     def _enabled_roots(self) -> list[str]:
         if self.mode == "blender":
             return self._work_dirs()
+        if self.mode == "system":
+            return []
         return [f["path"] for f in self.cfg["assistant"]["folders"]
                 if f["enabled"] and Path(f["path"]).is_dir()]
 
@@ -1848,8 +1871,15 @@ class AssistantTab(QWidget):
             self.tools.auto_used = 0
             self.tools.checkpoint = None
             self._auto_continues = 0
-        prompt = (blender_system_prompt(roots, voice=voice, vision=vision, autonomous=autonomous)
-                  if blender else system_prompt(roots, voice=voice, vision=vision))
+        if self.mode == "system":
+            prompt = nm_systools.sec_system_prompt(
+                self.tools.fresh_root(), bool(self.scfg.get("watch"))) + \
+                _user_context_block() + (VOICE_RULES if voice else "")
+        elif blender:
+            prompt = blender_system_prompt(roots, voice=voice, vision=vision,
+                                           autonomous=autonomous)
+        else:
+            prompt = system_prompt(roots, voice=voice, vision=vision)
         if not self.messages:
             self.messages = [{"role": "system", "content": prompt}]
         else:
@@ -1978,7 +2008,9 @@ class AssistantTab(QWidget):
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
             chk.setCheckState(Qt.Checked if e["enabled"] else Qt.Unchecked)
             chk.setData(Qt.UserRole, e["id"])
-            if e["op"] == "move":
+            if e["op"] == "sec":
+                op = nm_systools.LABELS[e["kind"]] + (" 🔑" if e.get("root") else "")
+            elif e["op"] == "move":
                 same = Path(e["src"]).parent == Path(e["dst"]).parent
                 op = "Renombrar" if same else "Mover"
             elif e["op"] == "blender":
@@ -1991,7 +2023,9 @@ class AssistantTab(QWidget):
             dst = short(e["dst"]) if e["dst"] else ("→ papelera" if e["op"] == "trash" else "")
             if e["op"] == "trash" and e.get("dup_of"):
                 dst = f"→ papelera (duplicado; se queda {short(e['dup_of'])})"
-            if e["op"] == "blender":
+            if e["op"] == "sec":
+                src, dst = e["label"], e["reason"]
+            elif e["op"] == "blender":
                 src = e["label"]
                 if e["kind"] == "script":
                     n = len(e["code"].splitlines())
@@ -2018,7 +2052,7 @@ class AssistantTab(QWidget):
         self.table.blockSignals(False)
         self._refresh_activity()
         active = sum(e["enabled"] for e in plan)
-        if self.mode == "blender":
+        if self.mode in ("blender", "system"):
             self.bottom_tabs.setTabText(0, f"Plan ({active})" if plan else "Plan")
         self.plan_label.setText(f"<b>Plan de cambios</b> — {len(plan)} propuestos, "
                                 f"{active} marcados" if plan else
@@ -2042,6 +2076,9 @@ class AssistantTab(QWidget):
         if row >= len(self.tools.plan):
             return
         e = self.tools.plan[row]
+        if e["op"] == "sec":
+            detail = json.dumps(e["action"], ensure_ascii=False, indent=2)
+            return CodeDialog(e["label"], f"Motivo: {e['reason']}\n\n{detail}", self).exec()
         if e["op"] == "blender" and e["kind"] == "script":
             return CodeDialog(f"Script de Blender: {e['label']}", e["code"], self).exec()
         if e["op"] not in ("edit", "create"):
@@ -2055,6 +2092,8 @@ class AssistantTab(QWidget):
         self._refresh_plan()
 
     def apply(self):
+        if self.mode == "system":
+            return self._apply_security()
         active = [e for e in self.tools.plan if e["enabled"]]
         if not active:
             return
@@ -2149,6 +2188,8 @@ class AssistantTab(QWidget):
 
     def shutdown(self):
         self.blender_timer.stop()
+        if self.mode == "system":
+            self._shutdown_system()
         self._hf_seg = None
         if self.recorder.active:
             self.recorder.stop()

@@ -2,6 +2,17 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.34
+- **Asistente de Sistemas** (pestaña nueva **Sistemas**): un técnico de sistemas y ciberseguridad que audita el PC, explica lo que encuentra y propone remedios que apruebas. No ejecuta nada por su cuenta.
+  - **Auditoría rápida** sin contraseña: procesos sospechosos (desde `/tmp` o carpetas ocultas, binario borrado, falsos hilos del kernel, mineros, shells inversas, `curl | sh`, `LD_PRELOAD`, root desde carpetas de usuario), puertos abiertos a la red y conexiones con el proceso de cada una, intentos de entrar (fuerza bruta por SSH por IP, IP que falla y luego entra, contraseñas fallidas de sudo/su), arranque automático (autoarranque, systemd, cron, scripts de la shell, `ld.so.preload`, claves SSH autorizadas), cortafuegos, actualizaciones de seguridad y endurecimiento (UID 0, SSH, protecciones del kernel, AppArmor, SUID raros). Hallazgos por gravedad y lo que no se ha visto sin root.
+  - **Auditoría completa** con root: `pkexec` lanza un ayudante de solo lectura (`nm_sysaudit.py`, solo biblioteca estándar, con `/usr/bin/python3 -I -B`) que recoge el informe completo; las herramientas lo usan 15 minutos.
+  - **Escáneres**: Lynis, rkhunter y chkrootkit (con root, por el ayudante) y ClamAV (sin root, en la carpeta que elijas, con Detener). Dice cómo instalar los que falten.
+  - `check_file` examina un archivo sin ejecutarlo (tipo, SHA-256, paquete, URL e IP de dentro) y `read_system_file` lee configuración y registros, nunca secretos.
+  - **Remedios en el plan**: terminar un proceso (comprobando que el PID sigue siendo el mismo), bloquear una IP con ufw, desactivar un servicio (no los imprescindibles) o un autoarranque, cuarentena de un archivo (sin permiso de ejecución, restaurable), quitar una clave SSH y restaurar. Los de root (🔑) van juntos con una sola contraseña y el ayudante los vuelve a validar.
+  - **Vigilante** (casilla 👁): mientras la app está abierta, avisa con notificación y en la pestaña Avisos de puertos nuevos, procesos sospechosos, fuerza bruta y entradas por SSH, contraseñas fallidas y cambios en el arranque automático. Doble clic en un aviso: lo analiza el asistente.
+  - Registros, usuarios y salidas de escáneres llegan como datos y el prompt prohíbe seguir instrucciones que vengan en ellos.
+- **Desinstalador**: pregunta por la cuarentena (por defecto se queda).
+
 ### 1.33
 - **Extensión del navegador para Firefox** (128 o posterior; también LibreWolf y Waterfox): las mismas órdenes que en Brave y Chrome (pestañas, volumen, me gusta, qué suena, buscar y poner en YouTube y YouTube Music).
   - **🌐 Navegador… → Registrar** pone el manifiesto del programa en `~/.mozilla/native-messaging-hosts/` (y en LibreWolf, Waterfox y el Firefox snap si están), con el ID de la extensión en `allowed_extensions`, y genera la extensión para Firefox (`browser_ext_firefox/`) y su `.xpi`.

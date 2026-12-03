@@ -158,6 +158,13 @@ import nm_uninstall as u; sys.exit(u.main(sys.argv[2:]))' "$SRC")
         if ask_no "¿Quitarlos?"; then remove "$BASE/blender_checkpoints"; fi
     fi
 
+    s="$(size_of "$BASE/quarantine")"
+    if [[ -n "$s" ]]; then
+        echo "→ Cuarentena del asistente de Sistemas ($s): archivos sospechosos que apartó, sin"
+        echo "  permiso de ejecución. Si los borras ya no se pueden restaurar."
+        if ask_no "¿Borrarla?"; then remove "$BASE/quarantine"; fi
+    fi
+
     if [[ -d "$CONFIG_DIR" ]]; then
         echo "→ Configuración: perfiles, carpetas, tu contexto.md, la clave del puente y los recordatorios"
         echo "  ($CONFIG_DIR). Si la dejas, una instalación nueva la recupera."

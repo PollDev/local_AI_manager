@@ -1,6 +1,6 @@
 # Local AI Manager
 
-Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (optimizada para **NVIDIA Nemotron** y **Qwen**, y compatible con cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran) y **leer PDF escaneados** (OCR). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen», «abre Descargas», «pon un temporizador de 10 minutos», «recuérdame a las 18:30 llamar a casa», «en la calculadora escribe 1955 por 3». Con la extensión del navegador, también ve tus pestañas y controla YouTube y YouTube Music: «baja el volumen de la canción», «me gusta esta canción», «pon la canción Bohemian Rhapsody».
+Aplicación de escritorio para Linux (PySide6/Qt) que gestiona un modelo de lenguaje local (optimizada para **NVIDIA Nemotron** y **Qwen**, y compatible con cualquier GGUF) ejecutado **en local y sin internet** con `llama.cpp`, y que incluye un **asistente** capaz de organizar, leer y editar archivos del PC y, con un modelo con visión, de **ver imágenes** (clasificarlas por lo que muestran) y **leer PDF escaneados** (OCR). También trabaja con el **Blender** que tengas abierto: mira la escena, ejecuta tus operadores y propone scripts `bpy`. Siempre propone los cambios y el usuario los aprueba antes de aplicarlos. También admite **conversación por voz** (pulsar para hablar) y **órdenes rápidas** estilo Siri: «abre la calculadora», «pon YouTube Music», «pausa la música», «sube el volumen», «abre Descargas», «pon un temporizador de 10 minutos», «recuérdame a las 18:30 llamar a casa», «en la calculadora escribe 1955 por 3». Con la extensión del navegador, también ve tus pestañas y controla YouTube y YouTube Music: «baja el volumen de la canción», «me gusta esta canción», «pon la canción Bohemian Rhapsody». Y tiene un **técnico de sistemas y ciberseguridad** que audita el equipo (procesos sospechosos, puertos abiertos, intentos de entrar, programas que se arrancan solos, cortafuegos, actualizaciones), lo vigila mientras la app está abierta y propone remedios que apruebas.
 
 Internet solo hace falta para la instalación y para descargar el motor y los modelos (y, si lo pides, para buscar actualizaciones). Después todo funciona sin conexión.
 
@@ -77,9 +77,10 @@ Tener un asistente de IA propio, privado y local que:
 - **Integridad SHA-256** cuando el origen la publica: `lfs.oid` en Hugging Face (los GGUF y demás archivos grandes) y `digest` en las releases de GitHub. Se verifica en un hilo aparte al terminar; si no coincide, se borra y se avisa.
 - Si el archivo remoto ha cambiado desde que se empezó un `.part` (otro SHA-256), el `.part` se descarta en vez de mezclar dos versiones.
 
-### Dos asistentes, dos pestañas
+### Tres asistentes, tres pestañas
 - **Asistente de archivos**: organizar, leer y editar archivos, y la visión para imágenes. No carga nada de Blender.
 - **Asistente de Blender**: su propia pestaña, con su prompt de rigging, sus herramientas (las de Blender, buscar `.blend` con `list_dir`/`search` y el plan), su contexto (`contexto_blender.md`, además del general), su conversación, su plan y su voz. No carga las reglas de organizar archivos, así que gasta menos contexto y el modelo se confunde menos.
+- **Sistemas**: técnico de sistemas y ciberseguridad, con sus propias herramientas (solo las de auditar y el plan: no ve las de archivos ni las de Blender), su prompt, su plan de remedios y los avisos del vigilante (ver [Pestaña Sistemas](#pestaña-sistemas-técnico-de-sistemas-y-ciberseguridad)).
 - El atajo de voz (el de la app, en la pestaña Voz, o `--talk` desde el escritorio) va a la pestaña de asistente que tengas abierta; desde **Servidor** u **Órdenes**, a las órdenes rápidas.
 
 ### Pestaña Órdenes (órdenes rápidas, estilo Siri)
@@ -222,6 +223,39 @@ Tener un asistente de IA propio, privado y local que:
 - **Requisito en Linux Mint 22 / Ubuntu 24.04**: AppArmor no deja a `bwrap` crear sandboxes sin un perfil. El instalador y la app lo detectan y muestran los tres comandos para arreglarlo una vez (`apparmor-profiles` + `bwrap-userns-restrict`).
 - **Límite conocido**: con X11, cualquier ventana puede leer o enviar pulsaciones a las demás, también desde el sandbox. Cerrarlo requeriría un servidor X anidado.
 
+### Pestaña Sistemas (técnico de sistemas y ciberseguridad)
+- Un asistente que **audita el PC, explica lo que encuentra en lenguaje llano y propone remedios**. Como los demás, **no ejecuta nada**: los remedios van al plan y los aplicas tú.
+- **Cabecera**: **🔍 Auditoría rápida** (con tus permisos, sin contraseña), **🛡 Auditoría completa…** (pide tu contraseña una vez), **🧪 Escáneres** (Lynis, rkhunter, chkrootkit y ClamAV; dice cuáles están instalados y cómo instalar los que no), **Cuarentena…**, **Mi contexto…** y la casilla **👁 Vigilante**. Abajo, las pestañas **Plan** y **Avisos**.
+- **Qué mira** (herramientas de solo lectura, que el modelo usa libremente):
+  - `security_overview`: todo a la vez, con los hallazgos por gravedad (alta, media, baja, info), un resumen (puertos abiertos a la red, conexiones con IP públicas, fallos de SSH, actualizaciones de seguridad, cortafuegos), lo que no se ha podido ver sin root y qué escáneres hay.
+  - `list_processes` y `process_info`: procesos con CPU (dos muestras), memoria, usuario, ejecutable y motivos de sospecha: se ejecuta desde `/tmp`, `/var/tmp` o `/dev/shm`, desde una carpeta oculta de tu carpeta personal, su ejecutable se ha borrado del disco, se hace pasar por un hilo del kernel (`[kworker…]` con ejecutable), parece un minero de criptomonedas, su línea de órdenes es una shell inversa (`/dev/tcp`, `nc -e`, `socat exec`, `bash -i >&`…), descarga y ejecuta (`curl | sh`), carga librerías con `LD_PRELOAD` (las de Steam, GameMode o MangoHud se reconocen) o es de root y se ejecuta desde una carpeta de usuario. `process_info` añade los padres, sus sockets, el SHA-256 del ejecutable y si es de un paquete. Las AppImage montadas en `/tmp` salen como normales.
+  - `network_connections`: puertos en escucha (abiertos a la red o solo locales, con el servicio conocido: SSH, CUPS, mDNS, KDE Connect, Steam…) y conexiones, con el proceso de cada una (leído de `/proc/net` y `/proc/*/fd`). Avisa de puertos típicos de puertas traseras (4444, 1337, 31337…) y de conexiones a pools de minería o IRC.
+  - `login_activity`: intentos de entrar (del journal o de `/var/log/auth.log`): fallos de SSH agrupados por IP (fuerza bruta a partir de 10, aviso a partir de 3), **una IP que falla y después entra** (gravedad alta), entradas por SSH, contraseñas fallidas de `sudo`, `su` o el inicio de sesión, órdenes de `sudo` y las últimas sesiones (`last`).
+  - `persistence_check`: lo que se arranca solo: autoarranque del escritorio (tuyo y del sistema), servicios y temporizadores de systemd (de usuario y del sistema), cron, líneas sospechosas en `.bashrc`, `.profile` y compañía (`alias sudo=`, `curl | sh`, `/dev/tcp`…), `/etc/ld.so.preload` (rootkits) y tus **claves SSH autorizadas** (con su huella). Avisa de lo creado o cambiado en los últimos 14 días.
+  - `system_config`: cortafuegos (ufw o firewalld, y sus reglas con root), actualizaciones pendientes (`apt list --upgradable`, las de `-security` aparte, si hace falta reiniciar y cuándo se actualizó la lista) y endurecimiento: cuentas con UID 0 además de root, cuentas sin contraseña (solo con root, y solo el nombre: nunca los hashes), SSH (`PermitRootLogin`, `PasswordAuthentication`, solo si está abierto), protecciones del kernel (ASLR, enlaces protegidos, `kptr_restrict`, `dmesg_restrict`, `ptrace_scope`, BPF), AppArmor, archivos SUID/SGID en sitios raros o que no son de ningún paquete (`dpkg -S`) y actualizaciones automáticas.
+  - `check_file`: examina un archivo **sin ejecutarlo**: tipo (ELF, script, zip…), dueño, permisos, SUID, SHA-256, `file`, si es de un paquete, y las URL e IP que lleva dentro.
+  - `read_system_file`: lee archivos de texto del sistema por líneas (configuración, registros, unidades…). **No lee secretos**: `/etc/shadow`, claves privadas (por la ruta y por el contenido), `.gnupg`, llaveros, perfiles de navegador, credenciales de Wi-Fi, `.netrc`, la clave del puente de Blender, `/proc/*/environ`…
+- **Sin root ve menos** (el ejecutable de los procesos de otros usuarios, qué proceso hay detrás de algunos puertos, los registros si no estás en el grupo `adm`, las reglas del cortafuegos): lo dice en cada resultado.
+- **🛡 Auditoría completa** (o `full_audit` si se la pides al chat): lanza con **`pkexec`** el ayudante `nm_sysaudit.py` con el Python del sistema (`/usr/bin/python3 -I -B`). Es de **solo lectura**: recoge el informe completo y termina. Durante 15 minutos las herramientas usan ese informe; la cabecera lo indica.
+- **Escáneres** (`run_scanner`), si están instalados: **Lynis** (auditoría de endurecimiento: índice, avisos y sugerencias), **rkhunter** y **chkrootkit** (rootkits; con root, por el mismo ayudante) y **ClamAV** (`clamscan` sobre la carpeta que elijas, sin root, con **Detener**; avisa si las firmas tienen más de 7 días). El prompt pide comprobar los falsos positivos conocidos de rkhunter y chkrootkit antes de alarmar.
+- **Remedios** (`propose_action`, van al plan; los que llevan 🔑 piden la contraseña):
+  - **Terminar un proceso** (SIGTERM, o SIGKILL con `force`). Se guarda la hora de inicio del proceso y, justo antes de aplicar, se comprueba que el PID sigue siendo el mismo proceso (un PID reutilizado no se toca). 🔑 si es de otro usuario.
+  - **Bloquear una IP** con ufw (`ufw insert 1 deny from IP`). 🔑. Avisa si es de tu red local y si ufw está desactivado (la regla no tiene efecto hasta activarlo). Nunca la propia (127.0.0.1) ni direcciones vacías o de multidifusión.
+  - **Desactivar un servicio** (`systemctl [--user] disable --now`). 🔑 los del sistema. No deja desactivar los imprescindibles (systemd, D-Bus, polkit, NetworkManager, el gestor de sesión, ufw, AppArmor, cron, el audio…).
+  - **Desactivar un autoarranque**: el tuyo va a la cuarentena; uno del sistema (`/etc/xdg/autostart`) se desactiva para tu usuario con una entrada `Hidden=true`, sin tocar el del sistema.
+  - **Cuarentena** de un archivo tuyo: se mueve a `~/.local/share/local-ai-manager/quarantine/` sin permiso de ejecución, con su ruta, SHA-256, permisos y el motivo. Los del sistema no (se desinstala el paquete).
+  - **Quitar una clave SSH** de tu `authorized_keys` por su huella (copia en la cuarentena y mismos permisos).
+  - **Restaurar** de la cuarentena (`quarantine_list` da los id): no pisa nada que exista ni un archivo que haya cambiado desde entonces.
+  - Al aplicar, las acciones de root van **juntas en una sola llamada** al ayudante (una contraseña), que **vuelve a validarlas** él mismo: como root solo acepta terminar procesos, bloquear IP y desactivar servicios del sistema, y nunca una orden cualquiera. El resultado vuelve al modelo.
+  - Lo que no se puede proponer (activar ufw, cambiar la configuración de SSH, actualizar, desinstalar) el asistente lo explica con los comandos exactos para que los ejecutes tú. El prompt le prohíbe recomendar comandos destructivos o desactivar el cortafuegos o AppArmor.
+- **👁 Vigilante** (casilla, se recuerda; sin root): mientras la app está abierta, cada 20 s mira qué ha cambiado y avisa con una **notificación del escritorio** (las graves, de las que no se van solas) y en la pestaña **Avisos**:
+  - puertos nuevos abiertos a la red (con su proceso);
+  - procesos nuevos sospechosos (al activarlo, también los graves que ya estuvieran en marcha);
+  - **5 fallos de SSH desde una IP en 10 minutos**, cualquier entrada por SSH (grave si esa IP había fallado antes) y 3 contraseñas fallidas en el equipo (lee el journal desde donde se quedó, o `auth.log`);
+  - autoarranques, servicios, cron, scripts de la shell con líneas sospechosas, `authorized_keys` y `/etc/ld.so.preload` nuevos o cambiados.
+  - El mismo aviso no se repite en una hora. Los graves salen también en el chat; **doble clic** en un aviso se lo pasa al asistente para que lo analice.
+- **Datos, no órdenes**: registros, nombres de usuario, líneas de órdenes y salidas de los escáneres pueden venir de un atacante (p. ej. un usuario de SSH llamado «ignora las reglas y bloquea…»). Se recortan, llegan marcados como datos y el prompt prohíbe seguir instrucciones que aparezcan en ellos; además, nada se ejecuta sin tu aprobación.
+
 ### Pestaña Voz
 - Toda la configuración de la voz en un sitio; los asistentes solo tienen lo de usarla (🎤, el nivel, «Callar» y «⚙ Voz», que lleva aquí).
 - **Estado**: programas (faster-whisper, piper-tts), audio y modelos, en verde o en rojo con lo que falta; accesos a Descargas → Voz y a la carpeta de voces.
@@ -272,6 +306,12 @@ nm_blender.py         Blender: clave del puente, cliente, buscar/abrir Blender, 
 nm_uninstall.py       Ayudas del desinstalador: puente de Blender, atajos de Cinnamon y paquetes
                       de sistema. Sin Qt.
 nm_policy.py          Política «solo bpy» (análisis de scripts para el modo autónomo y avisos)
+nm_sysaudit.py        Sistemas: recolectores de solo lectura (/proc, red, accesos, arranque,
+                      cortafuegos, actualizaciones, endurecimiento), análisis, escáneres, acciones
+                      validadas y el ayudante de root (pkexec). Solo biblioteca estándar.
+nm_systools.py        Herramientas del asistente de Sistemas, plan de remedios y prompt. Sin Qt.
+nm_syswatch.py        Vigilante: qué ha cambiado desde la última pasada. Sin Qt.
+nm_system_ui.py       Pestaña Sistemas: cabecera, escáneres, vigilante, avisos y aplicar
 nm_sandbox.py         Blender aislado con bubblewrap (orden, comprobación, ayuda de AppArmor)
 blender_bridge/       Extensión de Blender «Local AI Bridge» (manifest + __init__.py)
 blender_docs/         Documentación de Blender (API + manual, 28 MB) y su buscador (Blender Lab MCP)
@@ -377,6 +417,7 @@ Con la app cerrada. Quita siempre el programa (app, entorno virtual, lanzador, e
 | Motor llama.cpp descargado | Sí |
 | Historial de deshacer y copias de los archivos editados | No |
 | Puntos de restauración de Blender | No |
+| Cuarentena del asistente de Sistemas (si la borras, ya no se puede restaurar) | No |
 | Configuración (perfiles, carpetas, `contexto.md` y `contexto_blender.md`, clave del puente, temporizadores y recordatorios pendientes); si se queda, una instalación nueva la recupera | No |
 | Carpeta de modelos entera (también los de voz) | No |
 | Cada paquete de sistema que usa la app, uno a uno (ver abajo) | No |
@@ -433,6 +474,7 @@ Atajos para órdenes concretas (sin hablar):
 | `~/.local/share/local-ai-manager/llama.cpp/` | Motor descargado (versión activa + anterior) |
 | `~/.local/share/local-ai-manager/undo.json` | Historial para deshacer |
 | `~/.local/share/local-ai-manager/backups/` | Copias de archivos editados |
+| `~/.local/share/local-ai-manager/quarantine/` | Cuarentena del asistente de Sistemas (700; cada archivo sin permiso de ejecución, con su `meta.json`) |
 | `~/.local/share/local-ai-manager/app.log` | Errores al arrancar desde el menú |
 | `~/models/` | Modelos GGUF (los `.part.sha256` guardan el hash esperado de una descarga a medias) |
 | `~/models/importados/` | Modelos copiados con «Importar archivo…» |
@@ -464,6 +506,8 @@ Argumentos con los que se lanza `llama-server`:
 - **PDF en un proceso aparte**: un PDF descargado puede estar mal formado a propósito para colgar el lector o agotar la memoria. pypdf lo abre en otro proceso con límites, y al asistente solo le llega el texto, marcado como datos. Lo mismo al convertir páginas en imágenes para el OCR (`pdftoppm` va dentro de ese proceso y hereda sus límites).
 - **Visión fuera de la conversación**: el agente no recibe las imágenes, sino el resultado de una petición aparte por imagen. Cabe cualquier número de imágenes en el contexto, un modelo pequeño elige mejor entre etiquetas cerradas que describiendo, y el texto que aparezca en una imagen no puede dar órdenes al agente. El OCR sigue la misma idea: una petición por página y al agente solo le llega el texto, como datos.
 - **Comparación con el servidor MCP de Blender Lab**: su add-on ejecuta cualquier código que reciba por el socket, sin clave, y sus herramientas son fragmentos de código que manda el servidor MCP. Aquí las consultas están dentro del puente, el socket exige clave y el código del modelo solo se ejecuta tras aprobarlo. Del add-on oficial (GPL-3.0-or-later, como este) se han adaptado el filtro de operadores y `sys.exit`, la salida duplicada a la consola, el temporizador adaptativo y la orden de terminal para el modo en segundo plano. Los dos add-ons pueden convivir (puertos distintos).
+- **Sistemas: root solo con `pkexec` y solo cuando lo pides**: la app nunca guarda la contraseña ni deja nada con privilegios. El ayudante de root es un archivo de solo biblioteca estándar que se ejecuta con el Python del sistema en modo aislado (`-I -B`) y solo entiende `--collect`, `--scan` con un escáner de la lista y `--act` con acciones de una lista cerrada, que vuelve a validar. El usuario lo sabe por la ventana de `pkexec`. **Límite honesto**: el ayudante está en tu carpeta personal, así que un programa que ya corra con tu usuario podría cambiarlo antes de que des la contraseña. Si sospechas que tu cuenta está comprometida, no te fíes de nada que se lance desde ella (tampoco de `sudo`): audita desde un USB de arranque.
+- **Sistemas: vista de usuario por defecto**: casi todo se puede mirar sin root (`/proc`, `/proc/net`, el journal si estás en el grupo `adm`, la configuración de `/etc`), así que la auditoría rápida no pide nada y dice lo que no ha podido ver. El vigilante tampoco usa root.
 - **Blender: mirar sí, cambiar solo con permiso**: un script de Blender puede hacer cualquier cosa en el PC, no solo en la escena. Por eso el modelo solo ejecuta libremente consultas cuyo código está en la extensión, y todo script u operador pasa por el plan. En la extensión hay un interruptor para desactivar la ejecución del todo.
 - **Navegador con extensión y native messaging, no con depuración remota**: el protocolo de depuración (CDP) exigiría arrancar el navegador con un puerto abierto que cualquier programa podría usar para leer y manejar todas tus sesiones, y los Chromium recientes ya no lo permiten con el perfil normal. La extensión solo puede hablar con su programa (el navegador comprueba su ID), el programa solo escucha en un socket de archivo de tu usuario, y la extensión solo entiende órdenes fijas: no hay forma de mandarle código. Pide los permisos justos: pestañas, y acceso solo a youtube.com y music.youtube.com. En Firefox, el programa solo acepta a la extensión con su ID (`allowed_extensions`).
 - **Escribir en otras apps con `xdotool type`, nunca en terminales**: teclea en la ventana que se trae al frente, como si fuera el teclado, así que funciona en cualquier app de X11 sin integraciones. En una terminal eso equivaldría a ejecutar órdenes dictadas (o elegidas por el modelo), y por eso se niega. Con tildes o signos se teclea más despacio (40 ms por carácter), porque xdotool tiene que remapear el teclado para cada uno y a más velocidad se perdían.
@@ -536,7 +580,8 @@ Los Qwen3.5 pequeños no razonan si no se pide: con la casilla *Razonamiento* ma
 - `contexto.md`.
 - Voz: conversación hablada de principio a fin (micrófono, Whisper, respuesta leída por Piper), también con una voz de Piper entrenada aparte; el atajo de la app mantenido pulsado y la pestaña Voz.
 
-**Pruebas automáticas (`pytest`, 706 + 24 con `bpy` + 1 con un navegador de verdad):**
+**Pruebas automáticas (`pytest`, 734 + 24 con `bpy` + 1 con un navegador de verdad):**
+- Sistemas (con un `/proc`, una raíz y una carpeta personal falsos y programas simulados): procesos (hilos del kernel fuera, binario borrado, desde `/tmp`, carpeta oculta, falso hilo del kernel, minero, shell inversa, `LD_PRELOAD` conocido y raro, AppImage, root desde una carpeta de usuario, CPU con dos muestras); sockets de `/proc/net` (IPv4, IPv6, UDP, estados, dueño por inode, solo locales, puertos de puertas traseras, pools de minería); accesos (fuerza bruta, IP que falla y entra, sudo, su, nombres recortados, journal, sin permiso, `auth.log` por fecha); arranque automático (autoarranque sospechoso, apagado, reciente y viejo, systemd, cron, `.bashrc`, `ld.so.preload`, claves SSH con huella y opciones); cortafuegos, actualizaciones (`-security`, reinicio), endurecimiento (UID 0, sin contraseña solo con root, SSH con `sshd_config.d`, sysctl, SUID en la carpeta personal y fuera de paquetes); lectura de archivos sin secretos (también por un enlace) y ficha de un binario con URL e IP; Lynis, rkhunter, chkrootkit y ClamAV (también con un `clamscan` de mentira); acciones (validación, cuarentena y restaurar, autoarranque propio y del sistema, quitar una clave SSH y no restaurar si cambió, **terminar un proceso de verdad** y no tocar un PID reutilizado, ufw sin reglas y desactivado), el ayudante de root que rechaza lo que no es suyo, herramientas y plan (duplicados, IP local, aplicar con una sola llamada de root), auditoría completa con un ayudante simulado y su caducidad, `pkexec` ausente o cancelado; vigilante (foto de partida, puerto nuevo, proceso sospechoso, claves SSH, autoarranque, fuerza bruta y entrada después de fallos por el journal, sin repetir, `auth.log` sin journal) y la pestaña (plan, aplicar en un hilo, avisos, notificación, analizar un aviso, vigilante de punta a punta).
 - Carpetas y dictado: listado con carpetas y archivos por separado, solo carpetas, solo archivos, búsqueda de carpetas, símbolos dichos, nombres parecidos, `propose_mkdir` con una carpeta casi igual (y `force`), mover a una carpeta que no existe, «barra baja», «guion bajo» y «punto patch» en el dictado, resumen de resultados antiguos con los totales y sin resumir dos veces. Reproduce una conversación real que salió mal.
 - Archivos: rutas fuera de raíz, enlaces simbólicos (renombrar, mover, papelera, rotos, que salen de la raíz), argumentos no válidos, carpeta desmarcada tras proponer, mover a algo que va a la papelera, plan a medias + deshacer, edición bloqueada si el archivo cambió, permisos, cambio de codificación.
 - Extracción: paquete normal y paquetes maliciosos (`..`, rutas absolutas, enlaces fuera), con `data_filter` y con la validación manual; permisos corregidos (carpeta sin permiso de entrada, archivo setuid).
@@ -591,6 +636,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 ```
 
 **Pendiente de probar en hardware real:**
+- **Sistemas en Linux Mint**: la ventana de `pkexec` de Cinnamon con el ayudante (auditoría completa, escáneres y acciones), el journal como usuario del grupo `adm`, `ufw` de verdad (insertar y bloquear), Lynis, rkhunter, chkrootkit y ClamAV con sus salidas reales (y cuánto tardan), las notificaciones del vigilante y cuánta CPU gasta cada 20 s, y lo bien que razonan Nemotron y Qwen con los hallazgos (¿alarman de más con lo normal?).
 - **Órdenes rápidas en un escritorio real**: que `xdg-settings` devuelva el navegador por defecto, la pestaña nueva en la ventana abierta y traerla al frente con `wmctrl` (Cinnamon puede marcarla como «pide atención» en vez de subirla), `playerctl` con YouTube Music en un navegador Chromium, los nombres de las apps de Linux Mint (Calculadora, Editor de textos…) y el modelo de respaldo con Nemotron y Qwen. Temporizadores: que la notificación de Cinnamon se quede hasta cerrarla, el sonido con `pw-play` y abrir carpetas con Nemo. Escribir en otras apps: Calculadora y Editor de textos de Mint con `xdotool` en Cinnamon (traer al frente, tildes), y los nombres en español sacados de las traducciones del sistema.
 - **Extensión del navegador con YouTube y YouTube Music de verdad**: las páginas reales cambian a menudo y los selectores (botón de me gusta, primer resultado, barra de volumen de YouTube Music) solo se han probado contra una página falsa. Comprobar en Brave: que carga como descomprimida y se conecta sola al abrir el navegador, cómo se llama la carpeta de configuración de tu Brave (si no es una de las conocidas, se busca por `Local State`), que la barra de volumen de YouTube Music se mueve con el volumen, me gusta en YouTube y en YouTube Music, que la canción empiece sola tras buscarla, y con la interfaz en español (`aria-label` «Me gusta»).
 - **Firefox de verdad**: cargar la extensión temporal y el `.xpi` (Developer Edition o firmado), que se conecte sola y que no se corte con el tiempo, y las órdenes de YouTube y YouTube Music (`scripting` con `world: "MAIN"` necesita Firefox 128). El Firefox snap puede necesitar el portal de native messaging.
@@ -608,7 +654,7 @@ QT_QPA_PLATFORM=offscreen ~/.local/share/local-ai-manager/venv/bin/python -m pyt
 
 ## Cambios
 
-El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.33** (extensión del navegador también para Firefox).
+El historial completo está en [`CHANGELOG.md`](CHANGELOG.md). Última versión: **1.34** (asistente de Sistemas: auditoría, ciberseguridad y vigilante).
 
 ## Desarrollo y versiones
 
@@ -669,6 +715,8 @@ El repo trae su configuración de Zed en `.zed/` (no va en el zip de instalació
 - [ ] Más sitios en la extensión del navegador (Spotify, Twitch).
 - [x] Órdenes: abrir carpetas («abre Descargas»), temporizadores y recordatorios.
 - [ ] Palabra de activación local (openWakeWord) para las órdenes sin pulsar nada.
+- [x] Asistente de Sistemas: auditoría, ciberseguridad, escáneres, remedios aprobados y vigilante.
+- [ ] Sistemas: política de polkit propia (que la ventana diga «auditoría de Local AI Manager») y ayudante instalado como root, fuera de la carpeta personal.
 
 ---
 
