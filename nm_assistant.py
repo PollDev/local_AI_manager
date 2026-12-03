@@ -1956,6 +1956,8 @@ class AssistantTab(SystemTabMixin, QWidget):
                                 "en modo autónomo, que lo ejecute).")
         if self.mode == "system" and self._sys_nudge(last, new):
             return
+        if self.mode == "system":
+            self._sys_false_done(last)
         if self._auto_continue(last, new):
             return
         if self.tools.checkpoint and self.tools.auto_used:

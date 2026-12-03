@@ -2,6 +2,14 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.36
+- **Escáneres clasificados**: la salida de chkrootkit y rkhunter ya no llega en bruto al modelo. La app la separa en «para revisar» y «falsos positivos conocidos» (agrupados, con el motivo) y, de cada PID que señala chkrootkit, dice qué programa es, de qué paquete y si tiene algo sospechoso. Reconoce el falso positivo de BPFDoor en los navegadores basados en Chromium, el «PACKET SNIFFER» de NetworkManager, los archivos ocultos de paquetes, los «deletion(s)» de wtmp, y en rkhunter las propiedades cambiadas tras actualizar, los scripts y archivos ocultos conocidos y `/dev/shm`.
+- **Acción nueva `update_scanner_baseline`** (🔑): `rkhunter --propupd`, que el resultado de rkhunter propone cuando hace falta.
+- **Terminar un proceso exige examinarlo antes** con `process_info` (que ahora dice el paquete del ejecutable y da una valoración). Si es un programa instalado sin nada sospechoso, se avisa y en el plan sale «⚠ sin nada sospechoso».
+- **Servicios inventados**: desactivar un servicio que no existe se rechaza al proponerlo.
+- **Red de seguridad más fina**: solo pide proponer en el plan cuando los comandos tienen acción (sysctl, ufw, apt, systemctl disable/stop, SSH, rkhunter --propupd); no por `ps`, `grep`, `kill` ni escaneos, y si no hace falta nada le pide contestar en una línea.
+- **Aviso de «hecho» falso**: si el asistente da por hecho algo mientras hay cambios sin aplicar, la app lo avisa en el chat y se lo recuerda al modelo.
+
 ### 1.35.1
 - **Arreglado el error 500 de Nemotron después de aplicar un plan** («After the optional system message, conversation roles must alternate user/assistant»). Tras «Aplicar» o «Deshacer», la app añade al historial una nota del sistema como mensaje del usuario; con el siguiente mensaje quedaban dos seguidos, y la plantilla de chat de Nemotron no lo acepta. Ahora, antes de enviar, los mensajes seguidos del mismo rol se juntan en uno (el historial guardado no cambia). Afectaba a los tres asistentes.
 

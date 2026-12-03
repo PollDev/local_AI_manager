@@ -948,3 +948,150 @@ def test_insiste_en_proponer_en_vez_de_dar_comandos(win, monkeypatch):
     QApplication.processEvents()
     assert len(sent) == 1 and "propose_action" in sent[0][0] and sent[0][1]["shown"]
     assert not tab._sys_nudge("sudo apt install x", [])                # solo una vez
+
+
+# ======================================== 1.36: escáneres clasificados y kill con pruebas
+CHK = """Possible Linux BPFDoor Malware
+/proc/4246/stack:[<0>] unix_seqpacket_recvmsg+0x3d/0x60
+/proc/777/stack:[<0>] unix_seqpacket_recvmsg+0x3d/0x60
+/proc/999999/stack:[<0>] unix_seqpacket_recvmsg+0x3d/0x60
+eno1: PACKET SNIFFER(/usr/sbin/NetworkManager[1092])
+eth0: PACKET SNIFFER(/usr/sbin/tcpdump[1200])
+/usr/lib/jvm/.java-1.21.0-openjdk-amd64.jinfo
+/usr/lib/modules/6.8.0-50-generic/vdso/.build-id
+/usr/lib/python3/dist-packages/fail2ban/tests/files/config/apache-auth/basic/file/.htaccess
+/usr/lib/paquete/.oculto
+/var/tmp/.x/.payload
+3 deletion(s) between Tue Dec  3 09:00:00 2026 and Tue Dec  3 10:00:00 2026
+RTNETLINK answers: Invalid argument
+INFECTED: Possible Malicious Linux.Xor.DDoS installed""".splitlines()
+
+
+def chk_env(env):
+    env.add_proc(4246, "chromium", "/opt/navegador/chromium --type=broker",
+                 exe="/opt/navegador/chromium")
+    env.add_proc(777, "bd", "/tmp/bd", exe="/tmp/bd")
+    env.add_proc(1092, "NetworkManager", "/usr/sbin/NetworkManager", exe="/usr/sbin/NetworkManager")
+    env.add_proc(1200, "tcpdump", "tcpdump -i eth0", exe="/usr/sbin/tcpdump")
+    owned = {"/usr/lib/paquete/.oculto": "paquete", "/opt/navegador/chromium": "navegador",
+             "/usr/bin/curl": "curl", "/usr/bin/editor": "editor"}
+
+    def dpkg(cmd, _i):
+        return 0, "".join(f"{owned[p]}: {p}\n" for p in cmd[2:] if p in owned), ""
+    env.programs["dpkg"] = dpkg
+    env.programs["chkrootkit"] = (0, "", "")
+    env.programs["rkhunter"] = (0, "", "")
+
+
+def test_chkrootkit_clasificado(env):
+    chk_env(env)
+    t = make_tools(env, helper=lambda args, **k: json.dumps(
+        {"chkrootkit": {"raw_lines": CHK, "scanner": "chkrootkit", "exit_code": 0}}))
+    r = t.call("run_scanner", {"name": "chkrootkit"})
+    assert "raw_lines" not in r
+    rev = {x.get("pid") or x["line"][:20]: x["detail"] for x in r["review"]}
+    assert 4246 not in rev                                   # el navegador: falso positivo
+    assert "/tmp/bd" in rev[777] and "process_info(777)" in rev[777]
+    assert "ya no existe" in rev[999999] and "tcpdump" in rev[1200]
+    assert any(x["line"] == "/var/tmp/.x/.payload" for x in r["review"])
+    assert any("INFECTED" in x["line"] for x in r["review"])
+    fps = " ".join(g["why"] for g in r["known_false_positives"])
+    assert "chromium" in fps and "Chromium" in fps and "gestor de red" in fps
+    assert ".build-id" in fps and "paquetes instalados" in fps and "wtmp" in fps
+    tests_group = next(g for g in r["known_false_positives"] if ".build-id" in g["why"])
+    assert tests_group["count"] == 3
+    assert r["summary"].startswith("5 para revisar") and r["noise_lines"] >= 2
+    assert "5 para revisar" in st.summarize_sec("run_scanner", {"name": "chkrootkit"}, r)
+
+
+RKH = """Warning: The file properties have changed:
+         File: /usr/bin/curl
+         Current hash: aaa
+         Stored hash: bbb
+Warning: The file properties have changed:
+         File: /usr/local/bin/raro
+Warning: The command '/usr/bin/lwp-request' has been replaced by a script: /usr/bin/lwp-request: Perl script text executable
+Warning: Hidden file found: /etc/.resolv.conf.systemd-resolved.bak: ASCII text
+Warning: Hidden directory found: /etc/.secretito
+Warning: Suspicious file types found in /dev:
+         /dev/shm/x: data
+Warning: Possible Ebury rootkit found""".splitlines()
+
+
+def test_rkhunter_clasificado_y_su_base(env):
+    chk_env(env)
+    t = make_tools(env, helper=lambda args, **k: json.dumps({"rkhunter": {"raw_lines": RKH}}))
+    r = t.call("run_scanner", {"name": "rkhunter"})
+    assert r["n_warnings"] == 7 and r["fix"]["action"] == "update_scanner_baseline"
+    lines = " ".join(x["line"] for x in r["review"])
+    assert "/usr/local/bin/raro" in lines and ".secretito" in lines and "Ebury" in lines
+    assert "/usr/bin/curl" not in lines and "lwp-request" not in lines and "/dev" not in lines
+    assert len(r["review"]) == 3 and len(r["known_false_positives"]) == 4
+    with pytest.raises(sa.ActionError, match="solo rkhunter"):
+        sa.validate_action({"type": "update_scanner_baseline", "target": "lynis"}, env)
+    a = sa.validate_action({"type": "update_scanner_baseline", "target": "rkhunter"}, env)
+    assert sa.needs_root(a, env) and "base de referencia" in sa.run_action(a, env)
+    assert ["rkhunter", "--propupd", "--nocolors"] in [c[0] for c in env.calls]
+    res = t.call("propose_action", {"action": "update_scanner_baseline", "target": "rkhunter",
+                                    "reason": "x"})
+    assert res["action"] == "Actualizar la base de referencia de rkhunter (--propupd)"
+
+
+def test_terminar_un_proceso_exige_examinarlo(env):
+    chk_env(env)
+    t = make_tools(env)
+    r = t.call("propose_action", {"action": "kill_process", "target": "777", "reason": "BPFDoor"})
+    assert "process_info(777)" in r["error"] and not t.plan
+    info = t.call("process_info", {"pid": 777})
+    assert info["assessment"].startswith("SOSPECHOSO") and "ninguno" in info["exe_package"]
+    r = t.call("propose_action", {"action": "kill_process", "target": "777", "reason": "x"})
+    assert r["planned"] and "warning" not in r
+    info = t.call("process_info", {"pid": 4246})
+    assert info["exe_package"] == "navegador" and "sin nada sospechoso" in info["assessment"]
+    r = t.call("propose_action", {"action": "kill_process", "target": "4246", "reason": "x"})
+    assert r["planned"] and "probablemente no hay que terminarlo" in r["warning"]
+    assert t.plan[-1]["label"].endswith("— ⚠ sin nada sospechoso")
+    # el PID se reutiliza: hay que volver a examinarlo
+    (env.proc / "777" / "stat").write_text(stat_line(777, "bd", start=5555))
+    t.plan.clear()
+    assert "process_info" in t.call("propose_action", {"action": "kill_process",
+                                                       "target": "777", "reason": "x"})["error"]
+
+
+def test_servicio_que_no_existe(env):
+    env.programs["systemctl"] = lambda cmd, _i: (0, "not-found\n", "")
+    with pytest.raises(sa.ActionError, match="no existe ninguna unidad"):
+        sa.validate_action({"type": "disable_service", "unit": "navegador-inventado.service"}, env)
+    env.programs["systemctl"] = lambda cmd, _i: (0, "loaded\n", "")
+    assert sa.validate_action({"type": "disable_service", "unit": "minero.service",
+                               "scope": "user"}, env)["unit"] == "minero.service"
+    assert "--user" in env.calls[-1][0]
+
+
+def test_red_de_seguridad_solo_con_acciones_y_hecho_falso(win, monkeypatch):
+    tab = win.system_assistant
+    sent = []
+    monkeypatch.setattr(tab, "_start_turn", lambda text, **k: sent.append(text))
+    for txt in ("Comprueba con `ps aux | grep 4246`", "Termínalo con `sudo kill -9 4246`",
+                "Escanea con `sudo rkhunter --check`", "sudo freshclam y clamscan -r /tmp"):
+        tab._sys_nudged = False
+        assert not tab._sys_nudge(txt, []), txt
+    for txt in ("Ejecuta `sudo sysctl -w kernel.dmesg_restrict=1`", "sudo ufw enable",
+                "sudo systemctl stop algo", "sudo apt install lynis", "sudo rkhunter --propupd"):
+        tab._sys_nudged = False
+        assert tab._sys_nudge(txt, []), txt
+    from PySide6.QtWidgets import QApplication
+    QApplication.processEvents()
+    assert "process_info" in sent[0] and "sin show_plan" in sent[0]
+    tab.tools.plan.clear()
+    tab.messages = [{"role": "system", "content": "s"}]
+    claim = "**Acción aplicada**: Terminado el proceso PID 4246 para revisión."
+    assert not tab._sys_false_done(claim)                    # plan vacío: nada que decir
+    tab.tools.plan.append({"id": 1, "op": "sec", "enabled": True, "kind": "kill",
+                           "label": "Terminar PID 4246", "reason": "", "root": False,
+                           "action": {}, "src": None, "dst": None})
+    assert not tab._sys_false_done("He preparado el plan. ¿Lo aplicas?")
+    assert tab._sys_false_done(claim)
+    assert "aún no se ha aplicado nada" in tab.chat.toPlainText()
+    assert "nada de lo que hay en el plan" in tab.messages[-1]["content"]
+    tab.tools.plan.clear()

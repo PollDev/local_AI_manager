@@ -1338,16 +1338,190 @@ def run_root_scanner(env: Env, name: str) -> dict:
     elif name == "rkhunter":
         rc, out, err = env.run(["rkhunter", "--check", "--sk", "--nocolors", "--rwo"],
                                timeout=1200)
-        lines = [ln.strip() for ln in (out + err).splitlines() if ln.strip()]
-        res = {"warnings": lines[:80], "n_warnings": sum("Warning" in ln for ln in lines),
-               "note": "rkhunter da falsos positivos si no se hizo «rkhunter --propupd» "
-                       "después de instalarlo o de actualizar paquetes."}
+        lines = [ln.rstrip() for ln in (out + err).splitlines() if ln.strip()]
+        res = {"raw_lines": lines[:3000], "n_warnings": sum("Warning" in ln for ln in lines)}
     else:
         rc, out, err = env.run(["chkrootkit", "-q"], timeout=1200)
         lines = [ln.strip() for ln in (out + err).splitlines() if ln.strip()]
-        res = {"lines": lines[:80], "infected": [ln for ln in lines if "INFECTED" in ln][:30]}
+        res = {"raw_lines": lines[:3000], "infected": [ln for ln in lines if "INFECTED" in ln][:30]}
     res.update(scanner=name, exit_code=rc, seconds=round(time.time() - t0))
     return res
+
+
+# ======================================================= falsos positivos conocidos
+BROWSER_RE = re.compile(r"chrom(?:e|ium)|brave|vivaldi|opera|msedge|microsoft-edge|electron|"
+                        r"steamwebhelper|\bcef\b|/code\b|slack|discord|spotify|signal-desktop|"
+                        r"obsidian|zoom|teams", re.I)
+NET_DAEMONS = {"NetworkManager", "dhclient", "dhcpcd", "wpa_supplicant", "systemd-networkd",
+               "dhcpd", "avahi-daemon", "connmand", "iwd"}
+CAPTURE_TOOLS = {"tcpdump", "dumpcap", "wireshark", "tshark"}
+FP_PATH_RE = re.compile(r"/\.build-id\b|\.jinfo$|/tests?/|/\.gitignore$|/\.keep$|"
+                        r"/\.placeholder$|/\.document$|\.packlist$|/\.cvsignore$|/usr/lib/debug/|"
+                        r"/\.mailmap$|/\.github/|/\.travis\.yml$|/\.coveragerc$|/\.flake8$|"
+                        r"/\.editorconfig$|/\.gitattributes$|/\.npmignore$|/\.eslintrc")
+RKH_HIDDEN_OK = re.compile(r"^/(etc/\.java|etc/\.updated|etc/\.resolv\.conf\.systemd-resolved\.bak|"
+                           r"dev/\.udev|dev/\.initramfs|dev/\.lxc|dev/\.blkid\.tab|etc/\.git|"
+                           r"etc/\.etckeeper|etc/\.gitignore|etc/\.pwd\.lock|"
+                           r"usr/share/man/man5/\.k5(?:identity|login)\.5\.gz)")
+RKH_SCRIPT_OK = re.compile(r"/(lwp-request|egrep|fgrep|which|ldd|adduser|deluser|"
+                           r"unhide\.rb|GET|POST|HEAD)'?\b")
+PROPUPD_FIX = {"action": "update_scanner_baseline", "target": "rkhunter",
+               "note": "solo después de comprobar que los cambios vienen de actualizaciones"}
+
+
+def _fp_group(groups: dict, why: str, line: str):
+    g = groups.setdefault(why, {"why": why, "count": 0, "examples": []})
+    g["count"] += 1
+    if len(g["examples"]) < 3:
+        g["examples"].append(line[:200])
+
+
+def _verdict_process(pid: int, p: dict | None, pkg: dict) -> tuple[str, str]:
+    """('fp' | 'review', explicación) de un proceso señalado por un escáner."""
+    if p is None:
+        return "review", f"el proceso {pid} ya no existe: no se puede comprobar ahora"
+    who = f"{p.get('name')} ({p.get('exe') or p.get('cmdline', '')[:80]})"
+    serious = [f for f in p.get("flags", []) if f]
+    if not serious and BROWSER_RE.search(" ".join(str(p.get(k) or "") for k in
+                                                  ("name", "exe", "cmdline"))):
+        return "fp", (f"es {who}: los procesos broker/zygote de los navegadores y apps basadas "
+                      "en Chromium esperan en esa misma llamada del kernel; falso positivo "
+                      "conocido de la comprobación de BPFDoor")
+    exe = p.get("exe") or ""
+    if not serious and exe in pkg:
+        return "fp", f"es {who}, del paquete «{pkg[exe]}», sin nada sospechoso: probable falso positivo"
+    extra = f" (avisos: {'; '.join(serious)})" if serious else ""
+    return "review", f"es {who}{extra}: examínalo con process_info({pid})"
+
+
+def annotate_chkrootkit(lines: list[str], proc_of, package_of_paths) -> dict:
+    """Clasifica la salida de chkrootkit. proc_of(pid) → dict del proceso (name, exe, cmdline,
+    flags) o None; package_of_paths(rutas) → {ruta: paquete}."""
+    review, groups, other = [], {}, []
+    noise = 0
+    bpf = {}
+    sniff = []
+    paths = []
+    for ln in lines:
+        s = ln.strip()
+        m = re.match(r"^/proc/(\d+)/stack:.*unix_seqpacket_recvmsg", s)
+        if m:
+            bpf.setdefault(int(m.group(1)), s)
+            continue
+        m = re.search(r"PACKET SNIFFER\((\S+?)\[(\d+)\]\)", s)
+        if m:
+            sniff.append((s, Path(m.group(1)).name, int(m.group(2))))
+            continue
+        if re.search(r"deletion\(s\)", s):
+            _fp_group(groups, "chkrootkit compara wtmp y lastlog y avisa de «borrados» tras "
+                      "rotar los registros o con sesiones gráficas: normalmente no es nada", s)
+            continue
+        if re.search(r"RTNETLINK|Invalid argument|^not tested|nothing found|not infected|"
+                     r"no suspect files|^Searching for|^Checking", s, re.I) and "INFECTED" not in s:
+            noise += 1
+            continue
+        if s.startswith("/") and "INFECTED" not in s:
+            paths.append(s.split()[0].rstrip(":"))
+            continue
+        if "INFECTED" in s or "Possible" in s or "Warning" in s:
+            if re.search(r"BPFDoor", s, re.I):
+                noise += 1                          # la cabecera; cada PID va aparte
+                continue
+            review.append({"line": s[:240], "detail": "aviso de chkrootkit: compruébalo"})
+            continue
+        other.append(s[:200])
+    pkg_paths = package_of_paths(sorted({p for p in paths if not FP_PATH_RE.search(p)}))
+    procs = {pid: proc_of(pid) for pid in list(bpf) + [x[2] for x in sniff]}
+    pkg_exe = package_of_paths(sorted({p["exe"] for p in procs.values() if p and p.get("exe")}))
+    for pid, line in bpf.items():
+        verdict, why = _verdict_process(pid, procs[pid], pkg_exe)
+        if verdict == "fp":
+            _fp_group(groups, "Posible BPFDoor en un navegador o un programa instalado: " + why, line)
+        else:
+            review.append({"line": line[:240], "pid": pid, "detail": "Posible BPFDoor: " + why})
+    for line, name, pid in sniff:
+        if name in NET_DAEMONS:
+            _fp_group(groups, "«PACKET SNIFFER» de un gestor de red (NetworkManager, dhclient, "
+                      "wpa_supplicant…): abren sockets de paquetes para DHCP; es normal", line)
+        elif name in CAPTURE_TOOLS:
+            review.append({"line": line[:240], "pid": pid,
+                           "detail": f"{name} captura el tráfico de red: normal si lo has "
+                                     "abierto tú (p. ej. Wireshark)"})
+        else:
+            verdict, why = _verdict_process(pid, procs[pid], pkg_exe)
+            (review.append({"line": line[:240], "pid": pid, "detail": "Capturador de red: " + why})
+             if verdict == "review" else _fp_group(groups, "Capturador de red: " + why, line))
+    for p in paths:
+        if FP_PATH_RE.search(p):
+            _fp_group(groups, "archivos ocultos normales que instalan los paquetes (.build-id, "
+                      ".jinfo, carpetas de pruebas, .gitignore…)", p)
+        elif p in pkg_paths:
+            _fp_group(groups, "archivos ocultos que pertenecen a paquetes instalados", p)
+        else:
+            review.append({"line": p, "detail": "archivo o carpeta oculta que no es de ningún "
+                                                "paquete: míralo con check_file"})
+    fps = sorted(groups.values(), key=lambda g: -g["count"])
+    return {"summary": f"{len(review)} para revisar, {sum(g['count'] for g in fps)} falsos "
+                       "positivos conocidos", "review": review[:30],
+            "known_false_positives": fps, "unclassified": other[:15], "noise_lines": noise}
+
+
+def annotate_rkhunter(lines: list[str], package_of_paths) -> dict:
+    """Clasifica los avisos de rkhunter --rwo (cada «Warning:» con sus líneas siguientes)."""
+    warns = []
+    for ln in lines:
+        if ln.lstrip().startswith("Warning:"):
+            warns.append([ln.strip()[8:].strip()])
+        elif warns:
+            warns[-1].append(ln.strip())
+    files = []
+    for w in warns:
+        for x in w:
+            m = re.match(r"^File:\s+(/\S+)", x)
+            if m:
+                files.append(m.group(1))
+    pkg = package_of_paths(sorted(set(files)))
+    review, groups, fix = [], {}, None
+    for w in warns:
+        head, text = w[0], " ".join(w)[:300]
+        f = next((re.match(r"^File:\s+(/\S+)", x).group(1) for x in w
+                  if re.match(r"^File:\s+/", x)), None)
+        hidden = re.search(r"Hidden (?:file|directory) found: (/[^:\s]+)", head)
+        if re.search(r"file properties have changed", head, re.I):
+            if f and f in pkg:
+                _fp_group(groups, "Propiedades cambiadas en programas de paquetes: pasa tras "
+                          "actualizar; se quita actualizando la base de rkhunter (--propupd)", text)
+                fix = PROPUPD_FIX
+            else:
+                review.append({"line": text, "detail": "un programa del sistema ha cambiado y no "
+                               "se sabe de qué paquete es: míralo con check_file"})
+        elif re.search(r"rkhunter\.dat|stored properties|propupd|No file properties", text, re.I):
+            _fp_group(groups, "rkhunter aún no tiene su base de referencia: hay que crearla "
+                      "(--propupd) justo después de instalarlo", text)
+            fix = PROPUPD_FIX
+        elif re.search(r"replaced by a script", head) and RKH_SCRIPT_OK.search(head):
+            _fp_group(groups, "programas que en Debian/Ubuntu son scripts (lwp-request, egrep, "
+                      "which…): falso positivo conocido", text)
+        elif hidden and (RKH_HIDDEN_OK.match(hidden.group(1)) or hidden.group(1) in
+                         package_of_paths([hidden.group(1)])):
+            _fp_group(groups, "archivos ocultos conocidos del sistema (/etc/.java, "
+                      "/etc/.updated, copias de resolv.conf…)", text)
+        elif re.search(r"Suspicious file types found in /dev", head):
+            _fp_group(groups, "archivos en /dev/shm de navegadores y del sonido: normalmente "
+                      "es un falso positivo", text)
+        elif re.search(r"SSH and rkhunter configuration|configuration options should be the same",
+                       head, re.I):
+            _fp_group(groups, "la configuración de SSH no coincide con la de rkhunter: no es "
+                      "un riesgo", text)
+        else:
+            review.append({"line": text, "detail": "aviso de rkhunter: compruébalo"})
+    fps = sorted(groups.values(), key=lambda g: -g["count"])
+    out = {"summary": f"{len(review)} para revisar, {sum(g['count'] for g in fps)} falsos "
+                      "positivos conocidos", "review": review[:30],
+           "known_false_positives": fps, "n_warnings": len(warns)}
+    if fix:
+        out["fix"] = fix
+    return out
 
 
 CLAM_FOUND = re.compile(r"^(.*): (.+) FOUND$")
@@ -1402,7 +1576,8 @@ AUTO_UPGRADES = ('APT::Periodic::Update-Package-Lists "1";\n'
                  'APT::Periodic::Unattended-Upgrade "1";\n')
 APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
 SETTING_ACTIONS = ("set_sysctl", "enable_firewall", "ssh_harden", "install_updates",
-                   "install_tool", "enable_auto_updates", "revert_setting")
+                   "install_tool", "enable_auto_updates", "revert_setting",
+                   "update_scanner_baseline")
 
 
 def _parse_ports(txt: str) -> list[dict]:
@@ -1519,6 +1694,12 @@ def _validate_setting(a: dict, env: Env) -> dict:
         return {"type": t, "target": target, "package": target}
     if t == "enable_auto_updates":
         return {"type": t, "target": target}
+    if t == "update_scanner_baseline":
+        if target != "rkhunter":
+            raise ActionError("solo rkhunter tiene base de referencia (target: rkhunter)")
+        if not env.which("rkhunter"):
+            raise ActionError("rkhunter no está instalado: propón antes install_tool rkhunter")
+        return {"type": t, "target": target}
     if t == "revert_setting":
         if target == "ssh":
             if not env.path(SSH_DROPIN).exists():
@@ -1612,6 +1793,12 @@ def _run_setting(a: dict, env: Env) -> str:
         reboot = env.path("/var/run/reboot-required").exists()
         return (f"Actualizados {m.group(1) if m else len(pkgs)} paquetes" +
                 (" (hay que reiniciar para terminar)." if reboot else "."))
+    if t == "update_scanner_baseline":
+        rc, out, err = env.run(["rkhunter", "--propupd", "--nocolors"], timeout=900)
+        if rc != 0:
+            raise ActionError(f"rkhunter --propupd falló: {(err or out).strip()[-200:]}")
+        return ("Actualizada la base de referencia de rkhunter: los avisos de «propiedades "
+                "cambiadas» desaparecerán hasta la próxima actualización.")
     if t in ("install_tool", "enable_auto_updates"):
         pkg = a.get("package", "unattended-upgrades")
         if t == "install_tool" or not env.which("unattended-upgrade"):
@@ -1686,6 +1873,12 @@ def validate_action(a: dict, env: Env) -> dict:
             raise ActionError(f"{unit} es imprescindible para el sistema: no se desactiva")
         if scope not in ("user", "system"):
             raise ActionError("scope debe ser user o system")
+        if env.which("systemctl"):
+            _rc, out, _ = env.run(["systemctl"] + (["--user"] if scope == "user" else []) +
+                                  ["show", "-p", "LoadState", "--value", unit], timeout=10)
+            if out.strip() == "not-found":
+                raise ActionError(f"no existe ninguna unidad {unit} "
+                                  f"({'de usuario' if scope == 'user' else 'del sistema'})")
         return {"type": t, "unit": unit, "scope": scope}
     if t in ("disable_autostart", "quarantine"):
         p = Path(os.path.abspath(str(a.get("path", ""))))

@@ -310,25 +310,50 @@ class SystemTabMixin:
             self.messages.append({"role": "user", "content": note})
         self._refresh_plan()
 
-    # comandos de terminal para el usuario (sudo, pkexec, apt…) en vez de proponer
-    _CMDS = re.compile(r"(^|[\s`])(sudo|pkexec|systemctl|ufw|sysctl|apt(-get)?)\s+\S", re.M)
+    # comandos para el usuario que SÍ tienen una acción en el plan (no ps, grep, kill ni escaneos)
+    _CMDS = re.compile(
+        r"\bsysctl\b|/etc/sysctl|\bufw\s+(?:enable|default|deny|allow|reject)\b|"
+        r"\bapt(?:-get)?\s+(?:install|upgrade|full-upgrade|dist-upgrade)\b|"
+        r"\bsystemctl\s+(?:disable|mask|stop)\b|sshd_config|unattended-upgrade|"
+        r"rkhunter\s+--propupd", re.I)
+    # frases que dan por hecho algo que solo está propuesto
+    _DONE = re.compile(
+        r"\b(?:acci(?:ón|ones) aplicadas?|se ha(?:n)? (?:terminado|aplicado|instalado|bloqueado|"
+        r"desactivado|cambiado|eliminado|puesto)|he (?:terminado|aplicado|instalado|bloqueado|"
+        r"desactivado|cambiado|eliminado)|terminad[oa] el proceso|ya (?:est[áa]n? |he )"
+        r"(?:terminad|aplicad|instalad|bloquead|desactivad|hech))", re.I)
 
     def _sys_nudge(self, last: str, new_plan: list) -> bool:
-        """Si el asistente acaba dándole comandos al usuario sin proponer nada, se le pide UNA
-        vez por mensaje que lo proponga en el plan. Devuelve True si ha relanzado el turno."""
+        """Si el asistente acaba dándole al usuario comandos que tienen acción en el plan, sin
+        proponer nada, se le pide UNA vez por mensaje que lo proponga. Devuelve True si ha
+        relanzado el turno."""
         if new_plan or getattr(self, "_sys_nudged", False) or not self._CMDS.search(last):
             return False
         if getattr(self.worker, "stop_flag", False):
             return False
         self._sys_nudged = True
         QTimer.singleShot(0, lambda: self._start_turn(
-            "(Nota del sistema: le has dado al usuario comandos para que los ejecute él. Todo lo "
-            "que se pueda hacer con propose_action (set_sysctl, enable_firewall, ssh_harden, "
-            "install_updates, install_tool, enable_auto_updates, block_ip, kill_process, "
-            "disable_service…) PROPÓNLO ahora con propose_action para que lo apruebe en el plan, "
-            "y para ver más con root llama a full_audit. Deja como comandos solo lo que no tenga "
-            "acción. Después resume el plan en pocas líneas.)",
+            "(Nota del sistema: le has dado al usuario comandos para que los ejecute él. Lo que "
+            "tenga acción (set_sysctl, enable_firewall, ssh_harden, install_updates, install_tool, "
+            "enable_auto_updates, disable_service, update_scanner_baseline…) y haga falta de "
+            "verdad, PROPÓNLO con propose_action para que lo apruebe en el plan. No propongas "
+            "terminar procesos sin haberlos examinado con process_info. Si nada de eso hace falta "
+            "ahora, contesta en una sola línea, sin show_plan.)",
             shown="🔧 Le pido que lo proponga en el plan en vez de darte comandos…"))
+        return True
+
+    def _sys_false_done(self, last: str) -> bool:
+        """Si da por hecho algo mientras hay cambios sin aplicar, se avisa al usuario y se le
+        recuerda al modelo. Devuelve True si ha avisado."""
+        pending = [e for e in self.tools.plan if e["enabled"]]
+        if not pending or not self._DONE.search(last or ""):
+            return False
+        self._chat("error", f"⚠ Ojo: aún no se ha aplicado nada. Hay {len(pending)} "
+                            f"{'cambio' if len(pending) == 1 else 'cambios'} esperando en el plan; "
+                            "solo se hacen si pulsas «Aplicar».")
+        self.messages.append({"role": "user", "content": (
+            "(Nota del sistema: nada de lo que hay en el plan se ha aplicado todavía. No lo des "
+            "por hecho hasta recibir el resultado de «Aplicar».)")})
         return True
 
     def _shutdown_system(self):
