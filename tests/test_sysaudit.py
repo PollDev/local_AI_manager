@@ -1095,3 +1095,41 @@ def test_red_de_seguridad_solo_con_acciones_y_hecho_falso(win, monkeypatch):
     assert "aún no se ha aplicado nada" in tab.chat.toPlainText()
     assert "nada de lo que hay en el plan" in tab.messages[-1]["content"]
     tab.tools.plan.clear()
+
+
+# ============================================ 1.37: hablar solo de lo que hay en el equipo
+def test_resumen_de_programas_y_vista_completa(env):
+    env.add_proc(10, "bash", "bash", exe="/usr/bin/bash")
+    env.add_proc(11, "navegador", "nav --type=renderer", exe="/opt/nav/navegador")
+    env.add_proc(12, "navegador", "nav --type=gpu", exe="/opt/nav/navegador")
+    progs = sa.program_summary(sa.raw_processes(env, 0))
+    assert progs[0]["program"] == "navegador" and progs[0]["processes"] == 2
+    t = make_tools(env)
+    r = t.call("list_processes", {"suspicious_only": True})
+    assert r["matching"] == 0 and "nombra solo esos" in r["note"]
+    assert {g["program"] for g in r["programs_running"]} == {"navegador", "bash"}
+    ov = t.call("security_overview", {})
+    assert ov["summary"]["main_programs"][0] == "navegador ×2"
+    snap = sa.collect_all(env, 0)
+    snap["root"] = True
+    full = make_tools(env, helper=lambda *a, **k: json.dumps(snap)).call("full_audit", {})
+    assert full["not_visible_without_root"].startswith("nada") and "NO queda nada" in full["note"]
+    p = st.sec_system_prompt()
+    assert "Spotify" not in p and "Steam" not in p and "Me equivoqué" in p
+    assert "programs_running" in p
+
+
+def test_aviso_de_programas_inventados(win):
+    tab = win.system_assistant
+    tab.messages = [{"role": "system", "content": "s"},
+                    {"role": "user", "content": "mira procesos"},
+                    {"role": "tool", "tool_call_id": "1",
+                     "content": '{"programs_running": [{"program": "navegador"}], '
+                                '"x": "/etc/systemd/system/anydesk.service"}'}]
+    last = ("Todo normal: procesos de navegadores, Steam, Spotify y el servicio de AnyDesk. "
+            "El servicio opera con normalidad.")
+    assert tab._sys_ungrounded(last) == ["Spotify", "Steam"]
+    assert "puede ser inventado" in tab.chat.toPlainText()
+    assert "has nombrado Spotify, Steam" in tab.messages[-1]["content"]
+    tab.messages.append({"role": "user", "content": "no tengo spotify"})
+    assert tab._sys_ungrounded("Tienes razón, no hay Spotify.") == []

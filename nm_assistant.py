@@ -1958,6 +1958,7 @@ class AssistantTab(SystemTabMixin, QWidget):
             return
         if self.mode == "system":
             self._sys_false_done(last)
+            self._sys_ungrounded(last)
         if self._auto_continue(last, new):
             return
         if self.tools.checkpoint and self.tools.auto_used:

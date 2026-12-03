@@ -233,7 +233,9 @@ class SecTools(FileTools):
                 "ssh_failures_24h": auth["total_ssh_failures"] if auth else "no visible",
                 "security_updates": len(d["updates"].get("security") or []),
                 "firewall": ("activo" if fw.get("ufw_enabled") or fw.get("firewalld") else
-                             "desactivado" if fw.get("ufw_installed") else "no instalado")},
+                             "desactivado" if fw.get("ufw_installed") else "no instalado"),
+                "main_programs": [f"{g['program']} ×{g['processes']}"
+                                  for g in sa.program_summary(d["processes"], 8)]},
             "not_visible_without_root": sa.limits(d),
             "scanners": {n: ("instalado" if s["installed"] else
                              f"no instalado (propose_action install_tool {sa.SCANNERS[n]['apt']})")
@@ -254,8 +256,10 @@ class SecTools(FileTools):
         self.snapshot = snap
         self._live.clear()
         res = self.security_overview()
-        res["note"] = ("Auditoría completa con root hecha; las demás herramientas la usan durante "
-                       "15 minutos. " + res["note"])
+        res["not_visible_without_root"] = "nada: con root se ve todo el sistema"
+        res["note"] = ("Auditoría completa con root hecha: NO queda nada sin ver, no digas que "
+                       "falta algo. Las demás herramientas la usan durante 15 minutos. "
+                       + res["note"])
         return res
 
     def _flags(self, p: dict) -> list[str]:
@@ -279,12 +283,19 @@ class SecTools(FileTools):
             sort, lambda r: -(r[0]["cpu"] or 0))
         rows.sort(key=key)
         limit = max(1, min(100, int(limit)))
-        return {"source": self._source(), "total": len(procs), "matching": len(rows),
+        res = {"source": self._source(), "total": len(procs), "matching": len(rows),
+               "programs_running": sa.program_summary(procs),
                 "processes": [{"pid": p["pid"], "user": p["user"], "name": p["name"],
                                "cpu": p["cpu"], "mem_mb": p["rss_mb"], "started": p["started"],
                                "exe": p["exe"] if p["exe_visible"] else "(sin root no se ve)",
                                "cmd": p["cmdline"][:120], **({"flags": f} if f else {})}
                               for p, f in rows[:limit]]}
+        if not rows:
+            res["note"] = ("Ningún proceso coincide" + (" con lo sospechoso" if suspicious_only
+                                                        else "") +
+                           ". programs_running son los programas que hay de verdad en marcha: "
+                           "nombra solo esos.")
+        return res
 
     def _with_root_view(self, p: dict) -> dict:
         """Completa un proceso sin ejecutable visible con la auditoría completa reciente."""
@@ -762,14 +773,16 @@ ARREGLOS como un plan que el usuario aprueba con un clic. Él no tiene que tecle
 
 Reglas:
 1. Mira siempre los datos reales con las herramientas antes de opinar; para una revisión \
-general empieza por security_overview. Nunca inventes procesos, IP, puertos, archivos ni \
-herramientas.
+general empieza por security_overview. Nombra SOLO programas, procesos, IP, puertos y \
+archivos que aparezcan en los resultados de las herramientas de esta conversación; los \
+ejemplos de estas reglas no describen este equipo. Si te piden ver los procesos, enseña los \
+programas principales de programs_running en una lista corta.
 2. ROOT: si hace falta ver lo que solo ve root, o el usuario pide «acceso root», «auditoría \
 completa» o que revises lo que falta, LLAMA TÚ a full_audit: abre la ventana del sistema que pide \
 su contraseña y solo lee. No le expliques pkexec ni le pidas instalar nada para eso.
-3. Explica primero lo de gravedad alta. Distingue un riesgo real de lo normal: navegadores, \
-Steam, Spotify, programas de escritorio remoto que él instaló, KDE Connect/GSConnect, CUPS (impresoras), \
-mDNS/Avahi y las AppImage montadas en /tmp son normales. Si un servicio o autoarranque es de un \
+3. Explica primero lo de gravedad alta. Distingue un riesgo real de lo normal: los programas \
+que instaló el usuario, la impresión (CUPS), la red local (mDNS) y las AppImage montadas en /tmp \
+son normales. Si un servicio o autoarranque es de un \
 paquete instalado (campo package), dilo así: es un programa instalado, no un intruso. Un aviso \
 no es una prueba: antes de decir que algo es malware, míralo con process_info y check_file y di \
 cuánta certeza tienes.
@@ -805,7 +818,10 @@ inversa, /etc/ld.so.preload), dilo claramente al principio, propón contenerla (
 terminar el proceso, cuarentena) y recomienda cambiar las contraseñas desde otro equipo y, si es \
 grave, reinstalar el sistema.
 10. Si el usuario solo pregunta algo, responde sin proponer acciones. Sé breve: sin \
-encabezados enormes ni separadores.{state}
+encabezados enormes ni separadores.
+11. Si el usuario te corrige o ves que te equivocaste, dilo en una frase («Me equivoqué: …») y \
+corrígelo; nunca lo presentes como si confirmara lo que dijiste. Después de full_audit no digas \
+que falta algo por ver.{state}
 
 Fecha de hoy: {today}"""
 
@@ -813,9 +829,9 @@ Fecha de hoy: {today}"""
 def sec_system_prompt(root_fresh: bool = False, watching: bool = False) -> str:
     state = ""
     if root_fresh:
-        state += "\n11. Hay una auditoría completa con root reciente: las herramientas la usan."
+        state += "\n12. Hay una auditoría completa con root reciente: las herramientas la usan."
     if watching:
-        state += ("\n12. El vigilante está activo y avisa de puertos nuevos, intentos de entrar, "
+        state += ("\n13. El vigilante está activo y avisa de puertos nuevos, intentos de entrar, "
                   "procesos sospechosos y cambios en el arranque; el usuario puede traerte sus "
                   "avisos para que los analices.")
     return SEC_PROMPT.replace("{state}", state).replace("{today}", date.today().isoformat())

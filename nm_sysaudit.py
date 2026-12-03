@@ -1140,6 +1140,26 @@ def analyze_all(data: dict, home: Path, recent_days: float = 14) -> list[dict]:
     return uniq
 
 
+def program_summary(procs: list[dict], n: int = 15) -> list[dict]:
+    """Programas en marcha agrupados (por el nombre del ejecutable o del proceso): cuántos
+    procesos, memoria y CPU. Para que el modelo hable de lo que hay de verdad."""
+    groups: dict[str, dict] = {}
+    for p in procs:
+        key = Path(p["exe"]).name if p.get("exe") else p["name"]
+        g = groups.setdefault(key, {"program": key, "processes": 0, "mem_mb": 0.0, "cpu": 0.0,
+                                    "users": set()})
+        g["processes"] += 1
+        g["mem_mb"] += p.get("rss_mb") or 0
+        g["cpu"] += p.get("cpu") or 0
+        g["users"].add(p["user"])
+    out = sorted(groups.values(), key=lambda g: (-g["mem_mb"], -g["processes"]))[:n]
+    for g in out:
+        g["mem_mb"] = round(g["mem_mb"])
+        g["cpu"] = round(g["cpu"], 1)
+        g["users"] = sorted(g["users"])[:3]
+    return out
+
+
 def limits(data: dict) -> list[str]:
     """Lo que no se ha podido ver sin root."""
     if data.get("root"):

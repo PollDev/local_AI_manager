@@ -2,6 +2,14 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.37
+- **Sistemas habla solo de lo que hay en tu equipo.** El prompt llevaba nombres de programas como ejemplo de «lo normal» y el modelo los presentaba como procesos del equipo. Ahora:
+  - el prompt no nombra programas y le exige nombrar solo lo que sale en los resultados de las herramientas;
+  - `list_processes` y `security_overview` incluyen siempre los **programas en marcha agrupados** (procesos, memoria y CPU), así que aunque no haya nada sospechoso el modelo ve qué hay de verdad;
+  - **aviso de programas inventados**: si nombra un programa conocido que no aparece en nada de lo consultado ni en lo que has escrito, la app lo avisa en el chat y se lo recuerda al modelo.
+- **Reconocer los errores**: el prompt le pide decir «Me equivoqué: …» cuando le corriges, en vez de presentarlo como si confirmara lo que dijo.
+- **Después de la auditoría completa** el resultado dice que no queda nada sin ver, para que no hable de «lo que falta revisar».
+
 ### 1.36
 - **Escáneres clasificados**: la salida de chkrootkit y rkhunter ya no llega en bruto al modelo. La app la separa en «para revisar» y «falsos positivos conocidos» (agrupados, con el motivo) y, de cada PID que señala chkrootkit, dice qué programa es, de qué paquete y si tiene algo sospechoso. Reconoce el falso positivo de BPFDoor en los navegadores basados en Chromium, el «PACKET SNIFFER» de NetworkManager, los archivos ocultos de paquetes, los «deletion(s)» de wtmp, y en rkhunter las propiedades cambiadas tras actualizar, los scripts y archivos ocultos conocidos y `/dev/shm`.
 - **Acción nueva `update_scanner_baseline`** (🔑): `rkhunter --propupd`, que el resultado de rkhunter propone cuando hace falta.

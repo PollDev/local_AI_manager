@@ -342,6 +342,33 @@ class SystemTabMixin:
             shown="🔧 Le pido que lo proponga en el plan en vez de darte comandos…"))
         return True
 
+    # programas conocidos que un modelo puede «ver» sin que estén en el equipo
+    _APPS = ("Spotify", "Steam", "Discord", "Slack", "Chrome", "Chromium", "Firefox", "Brave",
+             "Vivaldi", "Microsoft Edge", "TeamViewer", "AnyDesk", "RustDesk", "Zoom", "Teams",
+             "Skype", "Telegram", "WhatsApp", "Dropbox", "OneDrive", "Nextcloud",
+             "Docker", "VirtualBox", "VMware", "OBS", "VLC", "Thunderbird", "LibreOffice", "GIMP",
+             "Plex", "Transmission", "qBittorrent", "NordVPN", "ProtonVPN", "WireGuard",
+             "OpenVPN", "Apache", "nginx", "MySQL", "PostgreSQL", "KDE Connect", "GSConnect",
+             "Syncthing", "Jellyfin", "Minecraft", "Lutris", "Heroic", "Wine")
+
+    def _sys_ungrounded(self, last: str) -> list[str]:
+        """Programas conocidos que el asistente nombra y que no salen en ningún resultado de las
+        herramientas ni en lo que ha escrito el usuario. Avisa si hay alguno."""
+        seen = " ".join(str(m.get("content") or "") for m in self.messages
+                        if m.get("role") in ("tool", "user")).lower()
+        made_up = [a for a in self._APPS
+                   if re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", last or "", re.I)
+                   and a.lower() not in seen and a.lower().replace(" ", "") not in seen]
+        if made_up:
+            names = ", ".join(made_up)
+            self._chat("error", f"⚠ Ojo: el asistente nombra {names}, pero no aparece en nada de "
+                                "lo que ha consultado de tu equipo: puede ser inventado.")
+            self.messages.append({"role": "user", "content": (
+                f"(Nota del sistema: has nombrado {names}, que no aparece en ningún resultado de "
+                "las herramientas. No lo inventes: si lo dijiste como dato de este equipo, "
+                "corrígelo en tu próxima respuesta.)")})
+        return made_up
+
     def _sys_false_done(self, last: str) -> bool:
         """Si da por hecho algo mientras hay cambios sin aplicar, se avisa al usuario y se le
         recuerda al modelo. Devuelve True si ha avisado."""
