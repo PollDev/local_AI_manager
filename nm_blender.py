@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import zipfile
@@ -34,6 +35,60 @@ class BlenderError(Exception):
 
 class BlenderOffline(BlenderError):
     pass
+
+
+class BlenderTimeout(BlenderError):
+    """El puente no ha contestado a tiempo a run_script / run_operator."""
+
+
+# Blender aislados abiertos desde esta app (para cerrarlos si un script se queda colgado)
+_SANDBOXED: list[subprocess.Popen] = []
+
+
+def _descendants(pid: int, proc: Path = Path("/proc")) -> list[int]:
+    """PID de todos los descendientes de pid (bwrap → Blender…), de los nietos al hijo."""
+    children: dict[int, list[int]] = {}
+    for d in proc.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+        except OSError:
+            continue
+        try:
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (IndexError, ValueError):
+            continue
+        children.setdefault(ppid, []).append(int(d.name))
+    out, todo = [], [pid]
+    while todo:
+        for c in children.get(todo.pop(), []):
+            out.append(c)
+            todo.append(c)
+    return out[::-1]
+
+
+def kill_sandboxed() -> int:
+    """Cierra a la fuerza los Blender aislados que abrió esta app (con todo lo que tengan
+    dentro). Es el último recurso cuando un script autónomo no se deja interrumpir.
+    Devuelve cuántos ha cerrado."""
+    n = 0
+    for p in list(_SANDBOXED):
+        if p.poll() is not None:
+            _SANDBOXED.remove(p)
+            continue
+        for pid in _descendants(p.pid) + [p.pid]:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            continue
+        _SANDBOXED.remove(p)
+        n += 1
+    return n
 
 
 def bridge_config(create: bool = True) -> dict | None:
@@ -89,7 +144,7 @@ class BlenderClient:
                     buf += chunk
         except (ConnectionRefusedError, socket.timeout, OSError) as e:
             if isinstance(e, socket.timeout) and cmd in ("run_script", "run_operator"):
-                raise BlenderError("Blender no ha terminado a tiempo (¿sigue ejecutando?).") from None
+                raise BlenderTimeout("Blender no ha terminado a tiempo (¿sigue ejecutando?).") from None
             raise BlenderOffline(
                 "Blender no está abierto o el puente no está conectado: pulsa «Abrir Blender» "
                 "en el asistente, o «Conectar» en la pestaña Local AI de la vista 3D.") from None
@@ -155,7 +210,7 @@ EXT_MODULE = "bl_ext.user_default." + ADDON_NAME
 BL_INFO = """bl_info = {
     "name": "Local AI Bridge",
     "author": "Poll",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 2, 0),
     "location": "Vista 3D > Barra lateral > Local AI",
     "description": "Conecta Blender con el asistente de Local AI Manager",
@@ -354,5 +409,8 @@ def launch_blender(cmd: list[str], blend: str | None = None,
             raise BlenderError(str(e)) from None
     else:
         args = [*cmd] + ([blend] if blend else [])
-    return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
+    if sandbox is not None:
+        _SANDBOXED[:] = [p for p in _SANDBOXED if p.poll() is None] + [proc]
+    return proc

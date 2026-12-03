@@ -6,6 +6,7 @@ Herramientas de archivos del asistente.
 - Aplicar el plan registra cada operación para poder deshacerla.
 - Papelera según la especificación freedesktop (recuperable desde Nemo).
 """
+import contextlib
 import difflib
 import fnmatch
 import hashlib
@@ -53,6 +54,9 @@ INSPECT_TOOL_QUERIES = ("file", "scene", "armature", "mesh", "drivers", "weights
 OLD_BRIDGE = ("El puente de Blender instalado es de una versión anterior y no conoce esta "
               "consulta. Dile al usuario que cierre Blender y pulse «Instalar en Blender» en el "
               "asistente de Blender para actualizarlo.")
+# el modo autónomo exige un puente con la vigilancia por marcos de la pila (2.2): con uno
+# anterior, el script podía apagarla o dejar código sin vigilar para después
+MIN_AUTONOMOUS_BRIDGE = (2, 2)
 MAX_DOUBTFUL = 30
 TEMPLATE_FIELDS = {"title", "artist", "album", "albumartist", "track", "disc", "year",
                    "genre", "author", "subject", "created", "pages", "name"}
@@ -168,13 +172,24 @@ def canonical(p: Path) -> Path:
 
 
 def atomic_write(p: Path, data: bytes):
-    tmp = p.with_name(f".{p.name}.nm-tmp")
-    tmp.write_bytes(data)
+    """Sustituye p de golpe. El temporal tiene nombre aleatorio y se crea en exclusiva
+    (mkstemp: O_CREAT|O_EXCL, nunca sigue un enlace): con un nombre fijo, un enlace
+    preparado con ese nombre desviaba la escritura fuera de las carpetas permitidas."""
     try:
-        shutil.copymode(p, tmp)
+        mode = os.stat(p).st_mode & 0o7777
     except OSError:
-        pass
-    os.replace(tmp, p)
+        mode = None
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".nm-tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 # ===================================================================== tools
@@ -1390,6 +1405,16 @@ class FileTools:
             raise ToolError("El script usa operadores que no existen en este Blender: "
                             + "; ".join(missing) + ". Corrígelo (mejor con la API de datos).")
         info = self._bl("ping")
+        try:
+            bridge = tuple(int(n) for n in str(info.get("bridge") or "0").split("."))
+        except ValueError:
+            bridge = (0,)
+        if bridge < MIN_AUTONOMOUS_BRIDGE:
+            raise ToolError("El puente de Blender instalado es de una versión anterior, sin la "
+                            "vigilancia actual del modo autónomo: no se ejecuta nada solo. Dile "
+                            "al usuario que cierre Blender y pulse «Instalar en Blender» en el "
+                            "asistente de Blender para actualizarlo; mientras, propón el script "
+                            "con blender_propose_script.")
         if self.require_sandbox and not info.get("sandboxed"):
             raise ToolError("Blender no está aislado: el modo autónomo solo ejecuta scripts en "
                             "un Blender abierto desde el asistente con «Aislar». Pide al "
@@ -1413,6 +1438,23 @@ class FileTools:
         try:
             r = self.blender.call("run_script", timeout=AUTO_TIMEOUT + 30, code=code,
                                   label=label, strict=True, time_limit=AUTO_TIMEOUT)
+        except nm_blender.BlenderTimeout as e:
+            # el script no se deja interrumpir (p. ej. atrapa la interrupción con «except
+            # BaseException» en un bucle): Blender aislado se queda congelado; se cierra
+            killed = nm_blender.kill_sandboxed()
+            self.activity.append({"time": time.strftime("%H:%M:%S"), "label": label,
+                                  "code": code, "ok": False, "output": "",
+                                  "error": "No terminó a tiempo" + (
+                                      "; Blender aislado cerrado" if killed else ""),
+                                  "blocked": []})
+            ckpt = f" El punto de restauración está en {short(self.checkpoint)}." \
+                if self.checkpoint else ""
+            if killed:
+                raise ToolError("El script no terminó a tiempo ni se dejó interrumpir: se ha "
+                                "cerrado el Blender aislado." + ckpt + " Díselo al usuario; "
+                                "no lo vuelvas a ejecutar.") from None
+            raise ToolError(f"{e} No se pudo cerrar Blender desde aquí (no lo abrió esta "
+                            "sesión de la app)." + ckpt) from None
         except nm_blender.BlenderError as e:
             raise ToolError(str(e)) from None
         # «script_error» y no «error»: un resultado con «error» se muestra como fallo de la

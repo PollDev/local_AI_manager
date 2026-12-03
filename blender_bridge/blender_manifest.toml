@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "local_ai_bridge"
-version = "1.1.0"
+version = "1.2.0"
 name = "Local AI Bridge"
 tagline = "Conecta Blender con el asistente de Local AI Manager"
 maintainer = "Poll"

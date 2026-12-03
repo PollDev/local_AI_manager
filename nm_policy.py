@@ -31,6 +31,7 @@ BLOCKED_BUILTINS = {
     "help": "puede congelar Blender esperando en la terminal",
     "input": "congela Blender esperando en la terminal",
     "memoryview": "acceso a memoria en bruto",
+    "vars": "lee las variables internas de un objeto o módulo",
 }
 SAFE_DUNDERS = {"__name__", "__doc__", "__init__", "__len__", "__iter__", "__contains__",
                 "__repr__", "__str__", "__eq__", "__hash__", "__lt__"}
@@ -66,6 +67,15 @@ RISKY_ATTRS = {
     "unpack": "escribe archivos empaquetados en el disco",
     "pack": "cambia los archivos empaquetados",
 }
+# atributos que llevan, desde un módulo permitido, a otro que no lo está (fnmatch.os,
+# typing.sys, enum.bltns…) o que sacan atributos por un nombre escrito como texto
+ESCAPE_ATTRS = {
+    "os", "sys", "posixpath", "posix", "builtins", "bltns", "inspect", "copyreg", "codecs",
+    "io", "modules", "subprocess", "shutil", "importlib", "ctypes", "gc", "threading",
+    "socket", "attrgetter", "methodcaller",
+}
+LATER_ATTRS = ("handlers", "timers", "msgbus", "driver_namespace")
+RISKY_ATTRS["driver_namespace"] = "deja funciones que los drivers ejecutarán más tarde"
 RISKY_ASSIGN = {"filepath": "cambia una ruta de archivo (salida o imagen)",
                 "filepath_raw": "cambia una ruta de archivo",
                 "directory": "cambia una carpeta de salida"}
@@ -95,18 +105,48 @@ def analyze(code: str) -> list[dict]:
     def add(node, what, why):
         found.append({"line": getattr(node, "lineno", 0), "what": what, "why": why})
 
+    # nombres que el script enlaza a módulos (import x, import x as y, from x import y)
+    modules = {"bpy"}
+    parents = {}                    # id(bpy.ops.wm) → «quit_blender» en bpy.ops.wm.quit_blender
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute):
+            parents[id(node.value)] = node.attr
+        if isinstance(node, ast.Import):
+            modules.update(a.asname or a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            modules.update(a.asname or a.name for a in node.names)
+
+    def check_name(node, root: str, attr: str, label: str):
+        """Atributo (o getattr con texto fijo) que sale de lo permitido."""
+        if attr in ESCAPE_ATTRS:
+            add(node, label, "lleva a un módulo fuera de bpy y de la lista segura")
+        elif attr.startswith("_") and not attr.startswith("__") and root in modules:
+            add(node, label, "parte interna de un módulo (puede llevar a os o sys)")
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.name.split(".")[0] not in ALLOWED_MODULES:
                     add(node, f"import {a.name}", "módulo fuera de bpy y de la lista segura")
+                for part in a.name.split(".")[1:]:
+                    if part in RISKY_ATTRS or part in BLOCKED_OP_MODULES:
+                        add(node, f"import {a.name}", RISKY_ATTRS.get(part)
+                            or BLOCKED_OP_MODULES[part])
         elif isinstance(node, ast.ImportFrom):
             mod = (node.module or "").split(".")[0]
             if node.level or mod not in ALLOWED_MODULES:
                 add(node, f"from {node.module or '.'} import …",
                     "módulo fuera de bpy y de la lista segura")
-            elif node.module == "bpy.utils" and any(a.name == "execfile" for a in node.names):
-                add(node, "execfile", RISKY_ATTRS["execfile"])
+            else:
+                for a in node.names:
+                    if a.name in RISKY_ATTRS and (mod == "bpy" or a.name in LATER_ATTRS
+                                                  or a.name == "execfile"):
+                        add(node, f"from {node.module} import {a.name}", RISKY_ATTRS[a.name])
+                    elif node.module == "bpy.ops" and a.name in BLOCKED_OP_MODULES:
+                        add(node, f"from bpy.ops import {a.name}", BLOCKED_OP_MODULES[a.name])
+                    elif a.name in ESCAPE_ATTRS or a.name.startswith("_"):
+                        add(node, f"from {node.module} import {a.name}",
+                            "lleva a un módulo fuera de bpy y de la lista segura")
         elif isinstance(node, ast.Name):
             if node.id in BLOCKED_BUILTINS:
                 add(node, node.id + "()", BLOCKED_BUILTINS[node.id])
@@ -117,12 +157,16 @@ def analyze(code: str) -> list[dict]:
                     and node.attr not in SAFE_DUNDERS:
                 add(node, "." + node.attr, "introspección que permite salir de bpy")
             chain = _chain(node)
-            if len(chain) == 4 and chain[:2] == ["bpy", "ops"]:
-                op = f"{chain[2]}.{chain[3]}"
-                if chain[2] in BLOCKED_OP_MODULES and op not in ALLOWED_OPS:
-                    add(node, f"bpy.ops.{op}", BLOCKED_OP_MODULES[chain[2]])
+            # bpy.ops.wm.x, y también w = bpy.ops.wm o «from bpy import ops» + ops.wm.x
+            if len(chain) >= 2 and chain[-2] == "ops" and chain[-1] in BLOCKED_OP_MODULES \
+                    and (len(chain) >= 3 or "ops" in modules):
+                op = chain[-1] + ("." + parents[id(node)] if id(node) in parents else "")
+                if op not in ALLOWED_OPS:
+                    add(node, "bpy.ops." + op, BLOCKED_OP_MODULES[chain[-1]])
+            check_name(node, chain[0], node.attr, ".".join(chain))
             if node.attr in RISKY_ATTRS and (chain[0] in ("bpy", "()") or node.attr in (
-                    "use_module", "as_module", "save_render", "unpack", "pack")):
+                    "use_module", "as_module", "save_render", "unpack", "pack")
+                    or node.attr in LATER_ATTRS):
                 add(node, ".".join(chain), RISKY_ATTRS[node.attr])
             if node.attr in ("write", "load") and len(chain) >= 2 and chain[-2] == "libraries":
                 add(node, ".".join(chain), "lee o escribe archivos .blend")
@@ -142,6 +186,15 @@ def analyze(code: str) -> list[dict]:
                     "acceso a atributos por un nombre calculado (puede esquivar el análisis)")
             elif name.value.startswith("__"):
                 add(node, f"{node.func.id}(…, {name.value!r})", "introspección que permite salir de bpy")
+            else:
+                obj = node.args[0]
+                root = _chain(obj)[0] if isinstance(obj, (ast.Attribute, ast.Name)) else ""
+                label = f"{node.func.id}(…, {name.value!r})"
+                check_name(node, root, name.value, label)
+                if name.value in RISKY_ATTRS and name.value in LATER_ATTRS + ("preferences",):
+                    add(node, label, RISKY_ATTRS[name.value])
+                elif name.value in BLOCKED_OP_MODULES and _chain(obj)[-1:] == ["ops"]:
+                    add(node, label, BLOCKED_OP_MODULES[name.value])
     # sin repetir el mismo aviso en la misma línea
     seen, out = set(), []
     for f in sorted(found, key=lambda f: f["line"]):

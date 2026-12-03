@@ -2,6 +2,20 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.38
+Endurecimiento de seguridad tras una auditoría externa. Hay que **reinstalar el puente en Blender** («Instalar en Blender», con Blender cerrado): el modo autónomo exige el puente 2.2.
+- **Editar un archivo ya no puede escribir fuera de las carpetas permitidas.** El temporal de la escritura tenía un nombre fijo (`.archivo.nm-tmp`) y se escribía siguiendo enlaces: un enlace con ese nombre, preparado en la carpeta, desviaba la edición (y el deshacer) a cualquier archivo de tu usuario. Ahora el temporal tiene un nombre aleatorio y se crea en exclusiva (`mkstemp`), y los permisos se copian sin tocar nada más.
+- **Modo autónomo: la vigilancia ya no se puede apagar ni esquivar dejando código para después.**
+  - Antes, un script podía desactivarla cambiando una variable de `sys` (al que se llegaba por un módulo permitido, como `typing.sys`), y lo que dejaba para más tarde (un timer, un handler) se ejecutaba sin vigilancia ni operadores bloqueados.
+  - Ahora el script autónomo se compila con su propio nombre de archivo y la vigilancia mira si alguno de sus marcos está en la pila, sin interruptor. Vale también para sus funciones cuando se ejecutan más tarde (timers, handlers, `draw()`, `update=`, drivers) y para los operadores que salen de la escena.
+  - Lo que deja para después tiene que ser una función suya: un callable de fuera (`functools.partial(os.system, …)`) no se puede registrar como timer, `msgbus`, draw handler ni callback de `bpy.props`, y se quita de los handlers y de `driver_namespace`. Registrar clases no se permite.
+  - Se bloquean también hilos, `gc`, `code.replace`/`function.__new__`, cambiar el `__code__` de una función y llamar a `compile`, `exec` o `sys._getframe` desde el script (`enum`, `namedtuple` y `dataclasses` siguen funcionando).
+  - Con un puente anterior, el asistente no ejecuta nada solo: pide actualizarlo y propone en el plan.
+- **La política «solo bpy» detecta los rodeos**: `os`/`sys` a través de módulos permitidos (`fnmatch.os`, `typing.sys`, `enum.bltns`, `random._os`, `bpy.utils._os`…), partes internas de módulos, `vars()`, `operator.attrgetter`, `getattr` con nombres fijos peligrosos y los alias de timers, handlers y operadores (`from bpy.app import timers`, `a = bpy.app; a.timers`, `w = bpy.ops.wm`, `from bpy.ops import wm`) y `driver_namespace`.
+- **Un script que no se deja interrumpir ya no congela Blender para siempre.** Si atrapa la interrupción por tiempo (`except BaseException`), se repite cada segundo; si aun así no termina, la app cierra el Blender aislado que abrió (con todos sus procesos) y el asistente dice dónde está el punto de restauración.
+- **Blender aislado con un entorno mínimo**: solo pasan las variables de idioma, pantalla, GPU y las de Blender. Ya no le llegan claves y tokens (`GITHUB_TOKEN`, `*_API_KEY`…), `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PYTHONPATH` ni otras variables de tu sesión.
+- **El ayudante de root busca los programas solo en las carpetas del sistema**, no en el `PATH` heredado.
+
 ### 1.37
 - **Sistemas habla solo de lo que hay en tu equipo.** El prompt llevaba nombres de programas como ejemplo de «lo normal» y el modelo los presentaba como procesos del equipo. Ahora:
   - el prompt no nombra programas y le exige nombrar solo lo que sale en los resultados de las herramientas;

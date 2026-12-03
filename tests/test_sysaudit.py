@@ -1133,3 +1133,18 @@ def test_aviso_de_programas_inventados(win):
     assert "has nombrado Spotify, Steam" in tab.messages[-1]["content"]
     tab.messages.append({"role": "user", "content": "no tengo spotify"})
     assert tab._sys_ungrounded("Tienes razón, no hay Spotify.") == []
+
+
+def test_which_no_usa_el_path_heredado(tmp_path, monkeypatch):
+    """Lo que encuentra Env.which se ejecuta como root: nunca en carpetas del PATH heredado."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "sshd").write_text("#!/bin/sh\n")
+    os.chmod(fake / "sshd", 0o755)
+    empty = tmp_path / "vacia"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(fake))
+    monkeypatch.setattr(sa, "SAFE_PATH", str(empty))
+    assert sa.Env().which("sshd") is None
+    monkeypatch.setattr(sa, "SAFE_PATH", str(fake))
+    assert sa.Env().which("sshd") == str(fake / "sshd")

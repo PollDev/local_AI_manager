@@ -26,6 +26,7 @@ class FakeBridge:
     def __init__(self, token):
         self.token, self.calls = token, []
         self.sandboxed = False
+        self.bridge = "2.2"
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(4)
@@ -53,7 +54,8 @@ class FakeBridge:
         cmd, a = req["cmd"], req["args"]
         if cmd == "ping":
             return {"ok": True, "result": {"blender": "5.2.5 LTS", "file": "/x/rig.blend",
-                                           "mode": "POSE", "sandboxed": self.sandboxed}}
+                                           "mode": "POSE", "sandboxed": self.sandboxed,
+                                           "bridge": self.bridge}}
         if cmd == "checkpoint":
             return {"ok": True, "result": {"path": a["directory"] + "/rig_20261127.blend"}}
         if cmd == "armature":
@@ -423,6 +425,11 @@ def test_modo_autonomo(sandbox, bridge):
     r = ft.call("blender_run_script", {"code": GOOD, "description": "x"})
     assert "no está aislado" in r["error"]
     assert not any(c["cmd"] == "run_script" for c in fb.calls)
+    # puente anterior a la vigilancia actual: no se ejecuta solo
+    fb.sandboxed, fb.bridge = True, "2.1"
+    r = ft.call("blender_run_script", {"code": GOOD, "description": "x"})
+    assert "versión anterior" in r["error"] and "blender_propose_script" in r["error"]
+    fb.bridge = "2.2"
     # aislado: se ejecuta vigilado, con límite de tiempo y punto de restauración (una vez)
     fb.sandboxed = True
     r = ft.call("blender_run_script", {"code": GOOD, "description": "rotaciones"})
@@ -441,6 +448,51 @@ def test_modo_autonomo(sandbox, bridge):
     # sin exigir aislamiento
     ft.auto_used, fb.sandboxed, ft.require_sandbox = 0, False, False
     assert ft.call("blender_run_script", {"code": GOOD, "description": "x"})["ok"]
+
+
+def test_autonomo_cierra_blender_si_el_script_no_se_deja_parar(sandbox, bridge, monkeypatch):
+    fb, client = bridge
+    ft = FileTools([str(sandbox)])
+    ft.blender, ft.autonomous, fb.sandboxed = client, True, True
+    real_call = client.call
+
+    def call(cmd, timeout=nm_blender.QUERY_TIMEOUT, **args):
+        if cmd == "run_script":
+            raise nm_blender.BlenderTimeout("Blender no ha terminado a tiempo.")
+        return real_call(cmd, timeout=timeout, **args)
+    monkeypatch.setattr(client, "call", call)
+    killed = []
+    monkeypatch.setattr(nm_blender, "kill_sandboxed", lambda: killed.append(1) or 1)
+    r = ft.call("blender_run_script", {"code": GOOD, "description": "bucle"})
+    assert killed and "se ha cerrado el Blender aislado" in r["error"]
+    assert "rig_20261127.blend" in r["error"] and not ft.activity[-1]["ok"]
+    monkeypatch.setattr(nm_blender, "kill_sandboxed", lambda: 0)
+    r = ft.call("blender_run_script", {"code": GOOD, "description": "bucle"})
+    assert "No se pudo cerrar Blender" in r["error"]
+
+
+def test_kill_sandboxed_cierra_todo_el_arbol(monkeypatch):
+    import subprocess
+    import time
+    p = subprocess.Popen(["sh", "-c", "sleep 60 & sleep 60 & wait"], start_new_session=True)
+    monkeypatch.setattr(nm_blender, "_SANDBOXED", [p])
+    for _ in range(50):
+        kids = nm_blender._descendants(p.pid)
+        if len(kids) >= 2:
+            break
+        time.sleep(0.05)
+    assert len(kids) >= 2
+    assert nm_blender.kill_sandboxed() == 1
+    time.sleep(0.2)
+
+    def running(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+    alive = [k for k in kids if running(k)]
+    assert p.poll() is not None and not alive and nm_blender._SANDBOXED == []
 
 
 def test_advertencias_en_el_plan_y_aplicar_con_limite(sandbox, bridge):

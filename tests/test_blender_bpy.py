@@ -281,7 +281,7 @@ def test_vigilancia_del_modo_autonomo(bridge, rig, tmp_path):
     assert r["ok"] and "blocked" not in r
     r = run(bb, lambda: client.call("run_script", code=f"open({str(target)!r}, 'w').write('x')"))
     assert r["ok"] and target.exists()
-    assert bb._GUARD["on"] is False
+    assert not bb._STRICT.is_strict()
 
 
 def test_limite_de_tiempo(bridge, rig):
@@ -618,3 +618,110 @@ def test_consultas_nuevas_desde_la_terminal(bridge, rig, capsys):
            if line.startswith("NMJSON:")]
     assert out[0]["result"]["total_drivers"] == 3 and out[1]["ok"]
     assert set(nm_blender.INSPECT_QUERIES) <= set(bb.READ_ONLY)
+
+
+def _strict(bb, client, code, limit=5):
+    return run(bb, lambda: client.call("run_script", code=code, strict=True, time_limit=limit))
+
+
+def test_la_vigilancia_no_se_puede_apagar(bridge, rig, tmp_path):
+    """El script autónomo no puede desactivar la vigilancia desde dentro: el estado no
+    está en ninguna variable que pueda cambiar (antes bastaba sys._local_ai_guard)."""
+    bb, client = bridge
+    target = tmp_path / "x.txt"
+    code = ("import typing\n"
+            "s = typing.sys\n"
+            "s.__dict__.get('_local_ai_guard', {})['on'] = False\n"
+            f"s.modules['builtins'].open({str(target)!r}, 'w').write('x')")
+    r = _strict(bb, client, code)
+    assert not r["ok"] and r["blocked"] and not target.exists()
+
+
+def test_codigo_diferido_del_script_sigue_vigilado(bridge, rig, tmp_path):
+    """Una función del script guardada para después (drivers, timers…) se ejecuta con
+    la vigilancia puesta aunque el script haya terminado."""
+    bb, client = bridge
+    target = tmp_path / "carpeta"
+    code = ("import bpy, fnmatch\n"
+            f"def f():\n    fnmatch.os.mkdir({str(target)!r})\n"
+            "def g():\n    bpy.ops.wm.redraw_timer(type='DRAW', iterations=1)\n"
+            "bpy.app.driver_namespace['local_ai_f'] = f\n"
+            "bpy.app.driver_namespace['local_ai_g'] = g\n")
+    r = _strict(bb, client, code)
+    assert r["ok"], r
+    ns = bpy.app.driver_namespace
+    try:
+        with pytest.raises(PermissionError):
+            ns["local_ai_f"]()
+        with pytest.raises(RuntimeError, match="modo autónomo"):
+            ns["local_ai_g"]()
+    finally:
+        ns.pop("local_ai_f", None)
+        ns.pop("local_ai_g", None)
+    assert not target.exists()
+
+
+def test_no_deja_callables_de_fuera_para_despues(bridge, rig, tmp_path):
+    """functools.partial(os.mkdir, …) no tiene marcos del script: no se puede registrar."""
+    bb, client = bridge
+    target = tmp_path / "carpeta"
+    p = f"functools.partial(fnmatch.os.mkdir, {str(target)!r})"
+    cases = {
+        "timer": f"bpy.app.timers.register({p}, first_interval=0.0)",
+        "msgbus": (f"bpy.msgbus.subscribe_rna(key=(bpy.types.Object, 'location'), "
+                   f"owner=object(), args=(), notify={p})"),
+        "draw handler": f"bpy.types.SpaceView3D.draw_handler_add({p}, (), 'WINDOW', 'POST_VIEW')",
+        "propiedad": f"bpy.types.Object.local_ai_x = bpy.props.FloatProperty(update={p})",
+        "clase": "class P(bpy.types.PropertyGroup):\n    pass\nbpy.utils.register_class(P)",
+    }
+    for name, line in cases.items():
+        r = _strict(bb, client, f"import bpy, fnmatch, functools\n{line}")
+        assert not r["ok"] and r["blocked"], name
+    before = list(bpy.app.handlers.depsgraph_update_post)
+    r = _strict(bb, client, "import bpy, fnmatch, functools\n"
+                f"bpy.app.handlers.depsgraph_update_post.append({p})\n"
+                f"bpy.app.driver_namespace['local_ai_p'] = {p}\n")
+    assert not r["ok"] and r["blocked"]
+    assert list(bpy.app.handlers.depsgraph_update_post) == before
+    assert "local_ai_p" not in bpy.app.driver_namespace
+    assert not target.exists()
+    # y lo que es del propio script sí se puede usar
+    r = _strict(bb, client, "import bpy\ndef t():\n    return None\n"
+                "bpy.app.timers.register(t, first_interval=100.0)\n"
+                "bpy.app.timers.unregister(t)\n")
+    assert r["ok"], r
+
+
+def test_ni_hilos_ni_gc_ni_codigo_nuevo(bridge, rig):
+    bb, client = bridge
+    cases = {
+        "hilo": "import typing\ntyping.sys.modules['_thread'].start_new_thread(print, ('x',))",
+        "gc": "import typing\ntyping.sys.modules['gc'].get_objects()",
+        "code.replace": "f = lambda: 1\nf.__code__.replace(co_filename='x')",
+        "compile": "import typing\ntyping.sys.modules['builtins'].compile('1', 'x', 'eval')",
+        "_getframe": "import typing\ntyping.sys._getframe(0)",
+    }
+    for name, code in cases.items():
+        r = _strict(bb, client, code)
+        assert not r["ok"] and r["blocked"], name
+    # pero los módulos que miran la pila por dentro siguen funcionando
+    r = _strict(bb, client, "import enum, collections, dataclasses\n"
+                "class C(enum.Enum):\n    A = 1\n"
+                "P = collections.namedtuple('P', 'x y')\n"
+                "@dataclasses.dataclass\nclass D:\n    x: int = 0\n"
+                "print(C.A.name, P(1, 2).y, D().x)")
+    assert r["ok"] and r["output"] == "A 2 0\n", r
+
+
+def test_limite_de_tiempo_aunque_se_atrape(bridge, rig):
+    """Un script que atrapa la interrupción («except BaseException») la recibe otra vez."""
+    bb, client = bridge
+    code = ("for _ in range(2):\n"
+            "    try:\n        while True:\n            pass\n"
+            "    except BaseException:\n        pass\n"
+            "while True:\n    pass\n")
+    t = time.monotonic()
+    r = _strict(bb, client, code, limit=1)
+    assert not r["ok"] and "Tiempo agotado" in r["error"]
+    assert time.monotonic() - t < 10
+    assert run(bb, lambda: client.call("run_script", code="print('vivo')"))["output"] == "vivo\n"

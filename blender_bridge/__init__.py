@@ -43,7 +43,7 @@ CONFIG = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
           / "local-ai-manager" / "blender_bridge.json")
 # Blender en flatpak tiene otro XDG_CONFIG_HOME: se mira también ~/.config
 CONFIG_FALLBACK = Path.home() / ".config" / "local-ai-manager" / "blender_bridge.json"
-BRIDGE_VERSION = "2.1"
+BRIDGE_VERSION = "2.2"
 MAX_REQUEST = 4 * 1024 * 1024
 JOB_TIMEOUT = 600
 MAX_OUTPUT = 8000
@@ -824,10 +824,18 @@ def _blocked_exit(*_a, **_k):
 
 # ---- modo vigilado (scripts autónomos, sin aprobación del usuario) ----
 # En el modo autónomo, además de BLOCKED_OPS, se bloquean módulos enteros de operadores
-# que salen de la escena, y un audit hook de Python corta en el momento cualquier intento
-# de escribir archivos, lanzar programas, usar la red o ctypes, venga de donde venga
-# (import, __import__, __subclasses__…). Lo que Blender hace por dentro en C no pasa por
-# los audit hooks: para eso están los operadores bloqueados y el sandbox.
+# que salen de la escena, y un audit hook de Python corta cualquier intento de escribir
+# archivos, lanzar programas, usar la red o ctypes, venga de donde venga (import,
+# __import__, __subclasses__…). Lo que Blender hace por dentro en C no pasa por los audit
+# hooks: para eso están los operadores bloqueados y el sandbox.
+#
+# La vigilancia no depende de un interruptor: el script autónomo se compila con su propio
+# nombre de archivo (STRICT_FILENAME) y el hook mira si hay un marco de ese script en la
+# pila. Así vale también para el código que el script deja para después (un callback, un
+# draw(), un update= de una propiedad) y para hilos, y el script no puede apagarla: el
+# estado vive dentro del hook, no en una variable que se pueda cambiar desde fuera.
+SCRIPT_FILENAME = "<script del asistente>"
+STRICT_FILENAME = "<script autónomo del asistente>"
 STRICT_OP_MODULES = {"wm", "preferences", "extensions", "script", "text", "file", "render",
                      "image", "sound", "screen", "console", "export_scene", "export_mesh",
                      "export_anim", "export_curve", "import_scene", "import_mesh",
@@ -841,70 +849,266 @@ _BLOCKED_EVENTS = (
     "shutil.rmtree", "shutil.move", "shutil.copyfile", "shutil.copytree", "shutil.chown",
     "sys.addaudithook", "builtins.input", "builtins.breakpoint", "webbrowser.open",
     "urllib.Request", "http.client.connect", "ftplib.connect", "smtplib.connect",
-    "sqlite3.connect", "ctypes.", "winreg.", "msvcrt.")
+    "sqlite3.connect", "ctypes.", "winreg.", "msvcrt.",
+    # salir de la vigilancia: hilos sin el script en la pila, buscar objetos ocultos,
+    # cambiar el código de una función o trazar la ejecución
+    "_thread.start_new_thread", "gc.get_objects", "gc.get_referrers", "gc.get_referents",
+    "sys._current_frames", "sys.settrace", "sys.setprofile", "sys._settraceallthreads",
+    "sys._setprofileallthreads", "code.__new__", "function.__new__")
+# solo si los llama el propio script (importar un módulo también compila y ejecuta, enum
+# o namedtuple miran sys._getframe y dataclasses lee __globals__)
+_BLOCKED_IF_DIRECT = ("compile", "exec", "sys._getframe", "sys._getframemodulename",
+                      "object.__getattr__")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
-# un solo hook por proceso aunque el addon se recargue (los hooks no se pueden quitar)
-_GUARD = sys.__dict__.setdefault("_local_ai_guard", {"on": False, "thread": None, "blocked": []})
+# parámetros de bpy.props que guardan una función para llamarla más tarde
+_PROP_CALLBACKS = ("update", "get", "set", "poll", "search", "get_transform",
+                   "set_transform")
 
 
-def _audit(event, args):
-    g = sys.__dict__.get("_local_ai_guard")
-    if not g or not g["on"] or threading.get_ident() != g["thread"]:
-        return
+def _event_blocked(event, args, direct: bool) -> str | None:
     if event == "open":
         a = list(args) + [None, None, None]
         path, mode, flags = a[0], a[1], a[2]
         writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or \
             (isinstance(flags, int) and flags & _WRITE_FLAGS)
-        if not writing:
+        return f"escribir el archivo {path}" if writing else None
+    if event == "object.__setattr__" and len(args) > 1 and args[1] == "__code__":
+        return "cambiar el código de una función"
+    if direct and event in _BLOCKED_IF_DIRECT:
+        return event
+    if any(event == e or (e.endswith(".") and event.startswith(e)) for e in _BLOCKED_EVENTS):
+        return event
+    return None
+
+
+def _install_guard():
+    """Instala una sola vez por proceso (los hooks no se pueden quitar y el addon se puede
+    recargar) el audit hook y el filtro de operadores. Devuelve su API."""
+    api = sys.__dict__.get("_local_ai_strict_guard")
+    if api is not None:
+        return api
+    import types
+    state = {"armed": False}          # no se puede volver a False
+    blocked: list[str] = []
+    local = threading.local()
+
+    def strict_on_stack(start: int = 1) -> tuple[bool, bool]:
+        """(algún marco del script autónomo en la pila, el más interno lo es)."""
+        f = sys._getframe(start + 1)
+        direct = f is not None and f.f_code.co_filename == STRICT_FILENAME
+        found, n = direct, 0
+        while f is not None and not found and n < 2000:
+            found = f.f_code.co_filename == STRICT_FILENAME
+            f, n = f.f_back, n + 1
+        return found, direct
+
+    def hook(event, args):
+        if not state["armed"] or getattr(local, "busy", False):
             return
-        what = f"escribir el archivo {path}"
-    elif any(event == e or (e.endswith(".") and event.startswith(e)) for e in _BLOCKED_EVENTS):
-        what = event
-    else:
-        return
-    g["blocked"].append(what)
-    raise PermissionError(f"Bloqueado por el modo autónomo: {what}")
+        local.busy = True                 # sys._getframe también lanza un evento
+        try:
+            found, direct = strict_on_stack(1)
+        finally:
+            local.busy = False
+        if not found:
+            return
+        what = _event_blocked(event, args, direct)
+        if what:
+            blocked.append(what)
+            raise PermissionError(f"Bloqueado por el modo autónomo: {what}")
+
+    sys.addaudithook(hook)
+
+    def arm():
+        state["armed"] = True
+
+    def is_strict() -> bool:
+        if not state["armed"]:
+            return False
+        local.busy = True
+        try:
+            return strict_on_stack(1)[0]
+        finally:
+            local.busy = False
+
+    def take_blocked() -> list[str]:
+        out = list(blocked)
+        blocked.clear()
+        return out
+
+    def note(what: str):
+        blocked.append(what)
+
+    api = types.SimpleNamespace(arm=arm, is_strict=is_strict, take_blocked=take_blocked,
+                                note=note)
+    sys.__dict__["_local_ai_strict_guard"] = api
+    return api
 
 
-if not sys.__dict__.get("_local_ai_hook"):
-    sys.addaudithook(_audit)
-    sys._local_ai_hook = True
+_STRICT = _install_guard()
 
 
-@contextlib.contextmanager
-def guarded(strict: bool = False):
-    """Bloquea sys.exit y los operadores de BLOCKED_OPS mientras se ejecuta código.
-    Con strict (modo autónomo) bloquea también STRICT_OP_MODULES y activa la vigilancia."""
+def _install_ops_filter():
+    """Filtro permanente de bpy.ops: lo que se llama desde el script autónomo (también más
+    tarde, desde un callback suyo) no puede usar los módulos de STRICT_OP_MODULES."""
     import bpy.ops as ops_mod
-    original_create = ops_mod._op_create_function
-    original_exit = sys.exit
+    if getattr(ops_mod._op_create_function, "_local_ai_filter", False):
+        return
+    inner = ops_mod._op_create_function
 
     def create(module, func):
         key = f"{module}.{func}"
         why = BLOCKED_OPS.get(key) or (
             "sale de la escena (archivos, preferencias, interfaz u otro código)"
-            if strict and module in STRICT_OP_MODULES else None)
+            if module in STRICT_OP_MODULES else None)
+        op = inner(module, func)
+        if not why:
+            return op
+
+        def maybe_blocked(*a, **k):
+            if _STRICT.is_strict():
+                _STRICT.note(f"bpy.ops.{key}")
+                raise RuntimeError(f"bpy.ops.{key} no está permitido en los scripts del "
+                                   f"asistente en modo autónomo: {why}")
+            return op(*a, **k)
+        for attr in ("poll", "get_rna_type", "idname", "idname_py"):
+            if hasattr(op, attr):
+                with contextlib.suppress(AttributeError, TypeError):
+                    setattr(maybe_blocked, attr, getattr(op, attr))
+        return maybe_blocked
+
+    create._local_ai_filter = True
+    ops_mod._op_create_function = create
+
+
+def _script_function(f) -> bool:
+    """f es una función escrita en el script autónomo (sus marcos quedan vigilados)."""
+    code = getattr(f, "__code__", None)
+    return getattr(code, "co_filename", None) == STRICT_FILENAME
+
+
+@contextlib.contextmanager
+def _strict_registrations():
+    """Mientras corre el script autónomo, lo que deja para más tarde (timers, msgbus,
+    handlers, draw handlers, funciones de drivers, callbacks de bpy.props) tiene que ser
+    una función escrita en el propio script: sus marcos siguen vigilados. Un callable de
+    fuera (functools.partial(os.system, …), una función de C) se ejecutaría sin el script
+    en la pila, así que se rechaza o se quita. Registrar clases no se permite."""
+    patched = []
+
+    def patch(owner, name, wrapper_for):
+        orig = getattr(owner, name, None)
+        if orig is None:
+            return
+        try:
+            setattr(owner, name, wrapper_for(orig))
+        except (AttributeError, TypeError):
+            return
+        patched.append((owner, name, orig))
+
+    def deny(what):
+        def wrapper_for(_orig):
+            def blocked(*_a, **_k):
+                _STRICT.note(what)
+                raise PermissionError(f"Bloqueado por el modo autónomo: {what} (deja código "
+                                      "que se ejecutaría más tarde)")
+            return blocked
+        return wrapper_for
+
+    def only_script(what, pos: int, key: str):
+        def wrapper_for(orig):
+            def checked(*a, **k):
+                f = a[pos] if len(a) > pos else k.get(key)
+                if not _script_function(f):
+                    _STRICT.note(what)
+                    raise PermissionError(f"Bloqueado por el modo autónomo: {what} solo "
+                                          "acepta funciones escritas en el script")
+                return orig(*a, **k)
+            return checked
+        return wrapper_for
+
+    def props_wrapper(orig):
+        def prop(*a, **k):
+            for key in _PROP_CALLBACKS:
+                f = k.get(key)
+                if f is not None and not _script_function(f):
+                    _STRICT.note(f"bpy.props {key}=")
+                    raise PermissionError(f"Bloqueado por el modo autónomo: {key}= tiene que "
+                                          "ser una función escrita en el script")
+            return orig(*a, **k)
+        return prop
+
+    patch(bpy.app.timers, "register", only_script("bpy.app.timers.register", 0, "function"))
+    patch(bpy.msgbus, "subscribe_rna", only_script("bpy.msgbus.subscribe_rna", 99, "notify"))
+    patch(bpy.utils, "register_class", deny("bpy.utils.register_class"))
+    for name in dir(bpy.props):
+        if name.endswith("Property"):
+            patch(bpy.props, name, props_wrapper)
+    for name in dir(bpy.types):
+        if name.startswith("Space"):
+            cls = getattr(bpy.types, name, None)
+            if cls is not None and "draw_handler_add" in getattr(cls, "__dict__", {}):
+                patch(cls, "draw_handler_add",
+                      only_script(f"{name}.draw_handler_add", 0, "callback"))
+    handlers = {n: list(getattr(bpy.app.handlers, n)) for n in dir(bpy.app.handlers)
+                if isinstance(getattr(bpy.app.handlers, n, None), list)}
+    ns = bpy.app.driver_namespace
+    ns_before = dict(ns)
+    try:
+        yield
+    finally:
+        for owner, name, orig in reversed(patched):
+            with contextlib.suppress(AttributeError, TypeError):
+                setattr(owner, name, orig)
+        for n, before in handlers.items():
+            lst = getattr(bpy.app.handlers, n)
+            ids = {id(h) for h in before}
+            for h in [h for h in lst if id(h) not in ids and not _script_function(h)]:
+                with contextlib.suppress(ValueError):
+                    lst.remove(h)
+                _STRICT.note(f"bpy.app.handlers.{n}")
+        for k, v in list(ns.items()):
+            if (k not in ns_before or v is not ns_before[k]) and callable(v) \
+                    and not _script_function(v):
+                if k in ns_before:
+                    ns[k] = ns_before[k]
+                else:
+                    del ns[k]
+                _STRICT.note(f"bpy.app.driver_namespace[{k!r}]")
+
+
+@contextlib.contextmanager
+def guarded(strict: bool = False):
+    """Bloquea sys.exit y los operadores de BLOCKED_OPS mientras se ejecuta código.
+    Con strict (modo autónomo) arma además la vigilancia (audit hook y filtro de
+    operadores, que siguen activos para el código del script que se ejecute después) e
+    impide dejar código para más tarde."""
+    import bpy.ops as ops_mod
+    if strict:
+        _install_ops_filter()
+        _STRICT.arm()
+        _STRICT.take_blocked()
+    original_create = ops_mod._op_create_function
+    original_exit = sys.exit
+
+    def create(module, func):
+        key = f"{module}.{func}"
+        why = BLOCKED_OPS.get(key)
         if why:
             def blocked(*_a, **_k):
-                if strict:
-                    _GUARD["blocked"].append(f"bpy.ops.{key}")
                 raise RuntimeError(f"bpy.ops.{key} no está permitido en los scripts del "
-                                   f"asistente{' en modo autónomo' if strict else ''}: {why}")
+                                   f"asistente: {why}")
             return blocked
         return original_create(module, func)
 
     ops_mod._op_create_function = create
     sys.exit = _blocked_exit
-    if strict:
-        _GUARD.update(on=True, thread=threading.get_ident(), blocked=[])
     try:
-        yield
+        with (_strict_registrations() if strict else contextlib.nullcontext()):
+            yield
     finally:
-        _GUARD["on"] = False
         ops_mod._op_create_function = original_create
         sys.exit = original_exit
-
 
 class ScriptExit(BaseException):
     """exit()/quit() dentro de un script del asistente: termina el script, no Blender."""
@@ -925,13 +1129,22 @@ def _interrupt(ident: int, exc):
                                                ctypes.py_object(exc) if exc else None)
 
 
-def _watchdog(ident: int, seconds: float, done: threading.Event, state: dict):
+def _watchdog(ident: int, seconds: float, done: threading.Event, state: dict,
+              retries: int = 30):
+    """Interrumpe el script al pasar su tiempo y, si la interrupción se atrapa (un
+    «except BaseException» o un «except:»), la repite cada segundo. Un script que la
+    atrape siempre no se puede parar desde dentro: entonces la app cierra el Blender
+    aislado (nm_blender.kill_sandboxed)."""
     if done.wait(seconds):
         return
-    with state["lock"]:
-        if not done.is_set():
+    for _ in range(max(1, retries)):
+        with state["lock"]:
+            if done.is_set():
+                return
             state["fired"] = True
             _interrupt(ident, ScriptTimeout)
+        if done.wait(1.0):
+            return
 
 
 class _Tee(io.TextIOBase):
@@ -961,14 +1174,14 @@ def cmd_run_script(code: str, label: str = "script", strict: bool = False,
         raise BridgeError("Script vacío.")
     out = _Tee(sys.__stdout__ or sys.stdout)
     ns = {"bpy": bpy, "__name__": "__local_ai__", "exit": _script_exit, "quit": _script_exit}
-    ok, err, timed_out = True, None, False
+    ok, err = True, None
     ident = threading.get_ident()
     done, state = threading.Event(), {"lock": threading.Lock(), "fired": False}
     timeout = max(1.0, min(float(time_limit or 300), 3600.0))
     threading.Thread(target=_watchdog, args=(ident, timeout, done, state), daemon=True).start()
     try:
         try:
-            compiled = compile(code, "<script del asistente>", "exec")
+            compiled = compile(code, STRICT_FILENAME if strict else SCRIPT_FILENAME, "exec")
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
                     guarded(strict=bool(strict)), bpy.context.temp_override(**_ctx()):
                 exec(compiled, ns)
@@ -978,23 +1191,25 @@ def cmd_run_script(code: str, label: str = "script", strict: bool = False,
     except ScriptExit:
         pass                            # exit(): fin normal del script
     except ScriptTimeout:
-        ok, timed_out = False, True
+        ok = False
         err = (f"Tiempo agotado: el script llevaba más de {timeout:g} s y se ha interrumpido "
                "(¿un bucle infinito?). Lo que hizo hasta entonces se deshace con Ctrl+Z.")
     except BaseException:       # noqa: BLE001 — el error vuelve al asistente (SystemExit incluido)
         ok = False
         tb = traceback.format_exc().splitlines()
         # quitar los marcos del propio puente
-        start = next((i for i, line in enumerate(tb) if "<script del asistente>" in line), 1)
+        start = next((i for i, line in enumerate(tb)
+                      if SCRIPT_FILENAME in line or STRICT_FILENAME in line), 1)
         err = "\n".join(tb[:1] + tb[start:])[-MAX_OUTPUT:]
-    if state["fired"] and not timed_out:
-        _interrupt(ident, None)         # el aviso llegó tarde: se anula antes de que salte
+    if state["fired"]:
+        _interrupt(ident, None)         # un aviso pendiente (tardío o repetido) se anula
     _undo_push(f"Local AI: {label}")
     text = out.getvalue()
     res = {"ok": ok, "output": text[-MAX_OUTPUT:], "error": err,
            "undo": "Ctrl+Z en Blender deshace este script"}
-    if strict and _GUARD["blocked"]:
-        res["blocked"] = list(dict.fromkeys(_GUARD["blocked"]))[:20]
+    blocked = _STRICT.take_blocked() if strict else []
+    if blocked:
+        res["blocked"] = list(dict.fromkeys(blocked))[:20]
         res["ok"] = False
         res["error"] = (res["error"] or "") + ("\n" if res["error"] else "") + \
             "Acciones bloqueadas por el modo autónomo: " + ", ".join(res["blocked"])

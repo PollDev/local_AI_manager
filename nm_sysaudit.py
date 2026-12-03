@@ -53,7 +53,9 @@ class Env:
         return self.root / str(p).lstrip("/")
 
     def which(self, name: str) -> str | None:
-        return shutil.which(name, path=SAFE_PATH + ":" + os.environ.get("PATH", ""))
+        """Solo en las carpetas del sistema: el PATH heredado podría apuntar a una carpeta
+        del usuario, y lo que se encuentre aquí se ejecuta como root."""
+        return shutil.which(name, path=SAFE_PATH)
 
     def run(self, cmd: list[str], timeout: float = 30, stdin: str | None = None,
             extra_env: dict | None = None) -> tuple[int, str, str]:

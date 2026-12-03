@@ -70,6 +70,26 @@ def _blender_dir(exe: str) -> Path:
     return Path(os.path.realpath(exe)).parent
 
 
+# Variables de entorno que Blender aislado conserva (todas las demás se quitan): idioma,
+# pantalla, GPU y las de Blender. Fuera quedan claves y tokens (GITHUB_TOKEN, *_API_KEY…),
+# sockets de la sesión (D-Bus, SSH, GPG, llavero) y lo que cambia qué código se carga
+# (LD_PRELOAD, LD_LIBRARY_PATH, PYTHONPATH…).
+ENV_KEEP = {"PATH", "LANG", "LANGUAGE", "TZ", "TERM", "USER", "LOGNAME", "DISPLAY",
+            "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "CUDA_VISIBLE_DEVICES", "DRI_PRIME",
+            "OCIO"}
+ENV_KEEP_PREFIXES = ("LC_", "BLENDER_", "__NV_", "__GLX_", "__GL_", "__VK_", "VK_",
+                     "MESA_", "NVIDIA_")
+ENV_SET_HERE = {"HOME", "XAUTHORITY", "LOCAL_AI_SANDBOX", "LOCAL_AI_BRIDGE_SOCKET",
+                "LOCAL_AI_SHARE_DIR"}
+
+
+def env_to_drop(environ) -> list[str]:
+    """Variables del entorno actual que no deben llegar a Blender aislado."""
+    return sorted(k for k in environ if k not in ENV_KEEP and k not in ENV_SET_HERE
+                  and not k.startswith(ENV_KEEP_PREFIXES))
+
+
 def build_cmd(blender_cmd: list[str], *, rw_dirs=(), ro_dirs=(), blend: str | None = None,
               gui: bool = True, extra_args: list[str] | None = None) -> list[str]:
     """Orden completa para lanzar Blender dentro del sandbox."""
@@ -130,8 +150,7 @@ def build_cmd(blender_cmd: list[str], *, rw_dirs=(), ro_dirs=(), blend: str | No
           "--setenv", "LOCAL_AI_BRIDGE_SOCKET", str(socket_path()),
           "--setenv", "LOCAL_AI_SHARE_DIR", str(rt),
           "--setenv", "HOME", str(home)]
-    for var in ("DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GNOME_KEYRING_CONTROL",
-                "GPG_AGENT_INFO", "SESSION_MANAGER"):
+    for var in env_to_drop(os.environ):
         a += ["--unsetenv", var]
     work = next((d for d in rw_dirs if os.path.isdir(d)), str(home))
     a += ["--chdir", str(work), "--", blender]

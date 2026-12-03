@@ -154,6 +154,41 @@ def test_edicion_y_deshacer_conservan_permisos(sandbox):
     assert f.read_text() == "echo a\n"
 
 
+def test_edicion_no_sigue_un_temporal_trampa(sandbox, tmp_path):
+    """Un enlace con el nombre del antiguo temporal fijo (.x.nm-tmp) no desvía la
+    escritura ni el deshacer fuera de la carpeta permitida."""
+    fuera = make(tmp_path / "fuera" / "victima.txt", "intacto\n")
+    fuera.chmod(0o600)
+    f = make(sandbox / "notas.txt", "uno\n")
+    trampa = sandbox / ".notas.txt.nm-tmp"
+    trampa.symlink_to(fuera)
+    ft = FileTools([str(sandbox)])
+    ft.call("propose_edit", {"path": str(f), "old_text": "uno", "new_text": "dos"})
+    done, errors = apply_plan(ft.plan, [sandbox])
+    assert not errors and f.read_text() == "dos\n"
+    assert fuera.read_text() == "intacto\n"
+    assert (fuera.stat().st_mode & 0o777) == 0o600
+    assert not f.is_symlink() and trampa.is_symlink()
+    undo_last()
+    assert f.read_text() == "uno\n" and fuera.read_text() == "intacto\n"
+    # sin temporales olvidados
+    assert sorted(p.name for p in sandbox.iterdir()) == [".notas.txt.nm-tmp", "notas.txt"]
+
+
+def test_atomic_write_no_deja_temporal_si_falla(tmp_path, monkeypatch):
+    import nm_filetools
+    f = make(tmp_path / "a.txt", "a\n")
+
+    def falla(*_a):
+        raise OSError("disco lleno")
+    monkeypatch.setattr(nm_filetools.os, "replace", falla)
+    try:
+        nm_filetools.atomic_write(f, b"b\n")
+    except OSError:
+        pass
+    assert [p.name for p in tmp_path.iterdir()] == ["a.txt"] and f.read_text() == "a\n"
+
+
 def test_aviso_de_cambio_de_codificacion(sandbox):
     f = sandbox / "viejo.txt"
     f.write_bytes("año\n".encode("latin-1"))

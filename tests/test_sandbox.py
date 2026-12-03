@@ -75,7 +75,11 @@ bwrap_ok = nm_sandbox.check()[0]
 
 
 @pytest.mark.skipif(not bwrap_ok, reason="bwrap no puede crear sandboxes aquí")
-def test_aislamiento_real(fake_home, tmp_path):
+def test_aislamiento_real(fake_home, tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_prueba")
+    monkeypatch.setenv("MI_SERVICIO_API_KEY", "sk-prueba")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "nada"))
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
     work = tmp_path / "trabajo"
     work.mkdir()
     secret = tmp_path / "secreto.txt"
@@ -94,6 +98,8 @@ try:
 except OSError: r["red"] = False
 r["procesos"] = len([p for p in os.listdir("/proc") if p.isdigit()])
 r["sandbox"] = os.environ.get("LOCAL_AI_SANDBOX")
+r["entorno"] = sorted(k for k in ("GITHUB_TOKEN", "MI_SERVICIO_API_KEY", "PYTHONPATH",
+                                  "LC_ALL", "PATH") if k in os.environ)
 print(json.dumps(r))
 ''')
     cmd = nm_sandbox.build_cmd([sys.executable], rw_dirs=[str(work)],
@@ -104,9 +110,23 @@ print(json.dumps(r))
     assert out.stdout.strip(), out.stderr
     r = json.loads(out.stdout.strip().splitlines()[-1])
     assert r == {"secreto_visible": False, "config_escribible": False, "red": False,
-                 "procesos": r["procesos"], "sandbox": "1"}
+                 "procesos": r["procesos"], "sandbox": "1", "entorno": ["LC_ALL", "PATH"]}
     assert r["procesos"] <= 3
     assert (work / "ok.txt").read_text() == "hecho"
+
+
+def test_entorno_minimo():
+    env = {"PATH": "/usr/bin", "LANG": "es_ES.UTF-8", "LC_TIME": "es_ES.UTF-8",
+           "DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": "/run/user/1000",
+           "BLENDER_USER_SCRIPTS": "/x", "__NV_PRIME_RENDER_OFFLOAD": "1", "HOME": "/h",
+           "GITHUB_TOKEN": "t", "OPENAI_API_KEY": "k", "AWS_SECRET_ACCESS_KEY": "s",
+           "LD_PRELOAD": "/x.so", "LD_LIBRARY_PATH": "/x", "PYTHONPATH": "/x",
+           "PYTHONHOME": "/x", "DBUS_SESSION_BUS_ADDRESS": "unix:x", "SSH_AUTH_SOCK": "/s",
+           "GPG_AGENT_INFO": "/g", "SESSION_MANAGER": "x", "MI_PROGRAMA_CONFIG": "/c"}
+    assert nm_sandbox.env_to_drop(env) == sorted([
+        "GITHUB_TOKEN", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD",
+        "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME", "DBUS_SESSION_BUS_ADDRESS",
+        "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "SESSION_MANAGER", "MI_PROGRAMA_CONFIG"])
 
 
 def test_ayuda_de_apparmor_si_bwrap_falla(monkeypatch):
