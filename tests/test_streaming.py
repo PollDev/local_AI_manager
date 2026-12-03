@@ -191,3 +191,32 @@ def test_de_punta_a_punta_en_la_ventana(window, sandbox, server, monkeypatch):
     final = tab.chat.toPlainText()
     assert final.count("¡Hola! ¿En qué te ayudo?") == 1 and "▍" not in final
     assert "💭 Ha razonado" in final
+
+
+def test_roles_alternos_tras_aplicar_el_plan(qapp):
+    """Tras «Aplicar», la nota del sistema va como mensaje del usuario; con el siguiente mensaje
+    quedaban dos seguidos y la plantilla de Nemotron devolvía un 500."""
+    import nm_assistant
+    from nm_filetools import FileTools
+    msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "audita"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
+             "function": {"name": "x", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "1", "content": "{}"},
+            {"role": "assistant", "content": "Propuesto."},
+            {"role": "user", "content": "(Nota del sistema: el usuario aplicó 2 acciones.)"},
+            {"role": "user", "content": "audita otra vez"}]
+    out = nm_assistant.alternate_roles(msgs)
+    roles = [m["role"] for m in out]
+    assert roles == ["system", "user", "assistant", "tool", "assistant", "user"]
+    assert out[-1]["content"] == "(Nota del sistema: el usuario aplicó 2 acciones.)\n\naudita otra vez"
+    assert len(msgs) == 7 and msgs[-1]["content"] == "audita otra vez"     # sin tocar el original
+    two = nm_assistant.alternate_roles([{"role": "assistant", "content": "a"},
+                                        {"role": "assistant", "content": "b"}])
+    assert two == [{"role": "assistant", "content": "a\n\nb"}]
+    w = nm_assistant.AgentWorker("http://127.0.0.1:1/v1/chat/completions", msgs, FileTools([]), False)
+    w.n_ctx, w.max_tokens, w.scale, w.trimmed = 32768, 2048, 1.0, False
+    sent = {}
+    w._post = lambda body: sent.update(body) or {"choices": [{"message": {"content": "ok"}}]}
+    w._complete({})
+    r = [m["role"] for m in sent["messages"]]
+    assert all(not (a == b and a in ("user", "assistant")) for a, b in zip(r, r[1:]))

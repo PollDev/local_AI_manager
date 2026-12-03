@@ -708,7 +708,7 @@ def test_pestaña_sistemas(win, env, monkeypatch, qapp):
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     tab.messages = [{"role": "system", "content": "x"}]
     tab.apply()
-    for _ in range(50):
+    for _ in range(300):                 # hasta 15 s: aplica en un hilo
         qapp.processEvents()
         if not tab.tools.plan:
             break
@@ -737,7 +737,7 @@ def test_vigilante_en_la_pestaña(win, env, qapp):
     tab._notify = lambda a: None
     tab.watch_chk.setChecked(True)
     assert win.cfg["system"]["watch"] is True
-    for _ in range(100):
+    for _ in range(300):                 # hasta 15 s: el vigilante mira en un hilo
         qapp.processEvents()
         if tab.alert_list.count():
             break

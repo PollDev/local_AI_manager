@@ -2,6 +2,9 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.35.1
+- **Arreglado el error 500 de Nemotron después de aplicar un plan** («After the optional system message, conversation roles must alternate user/assistant»). Tras «Aplicar» o «Deshacer», la app añade al historial una nota del sistema como mensaje del usuario; con el siguiente mensaje quedaban dos seguidos, y la plantilla de chat de Nemotron no lo acepta. Ahora, antes de enviar, los mensajes seguidos del mismo rol se juntan en uno (el historial guardado no cambia). Afectaba a los tres asistentes.
+
 ### 1.35
 - **El asistente de Sistemas propone los arreglos en el plan en vez de mandarte a la terminal.** Acciones nuevas (todas 🔑, con una sola contraseña al aplicar y validadas otra vez por el ayudante de root):
   - `set_sysctl`: ajustes del kernel de una lista con sus valores seguros, al momento y permanentes (`/etc/sysctl.d/99-local-ai-manager.conf`, con el valor de antes).

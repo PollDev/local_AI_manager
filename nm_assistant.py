@@ -683,7 +683,7 @@ class AgentWorker(QThread):
         for attempt in range(3):
             self._compact(hard=attempt > 0)
             sent_estimate = self._estimate_tokens()
-            body = {"messages": self.messages, "tools": self.tools.schema(),
+            body = {"messages": alternate_roles(self.messages), "tools": self.tools.schema(),
                     "tool_choice": "auto", **self.sampling,
                     "max_tokens": self.max_tokens, **body_extra}
             try:
@@ -771,6 +771,25 @@ class AgentWorker(QThread):
             repair_history(self.messages)
             if self.parent() is not None:
                 self.parent()._ctx_scale = self.scale   # recordar la calibración
+
+
+def alternate_roles(messages: list) -> list:
+    """Copia del historial en la que no hay dos mensajes seguidos del mismo rol (user o
+    assistant sin herramientas): se juntan. Las notas del sistema (plan aplicado, deshacer…) van
+    como mensajes del usuario y, seguidas de otro mensaje suyo, rompían plantillas estrictas
+    como la de Nemotron («roles must alternate user/assistant»)."""
+    out: list = []
+    for m in messages:
+        prev = out[-1] if out else None
+        if prev and m.get("role") == prev.get("role") and m.get("role") in ("user", "assistant") \
+                and not prev.get("tool_calls") and isinstance(prev.get("content"), str) \
+                and isinstance(m.get("content"), str):
+            merged = dict(m)
+            merged["content"] = "\n\n".join(x for x in (prev["content"], m["content"]) if x)
+            out[-1] = merged
+        else:
+            out.append(m)
+    return out
 
 
 def repair_history(messages: list):
