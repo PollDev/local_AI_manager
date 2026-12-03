@@ -2,6 +2,17 @@
 
 Formato: una sección por versión, la más reciente arriba. Las versiones 1.1, 1.3, 1.3.1 y 1.4–1.10 no tienen etiqueta propia en git (solo se conservaron los zips de 1.0, 1.2, 1.3.2, 1.10.1 y 1.11); sus cambios están incluidos en la siguiente versión etiquetada.
 
+### 1.39
+**Sistemas: respuestas fieles a los datos de las herramientas.** Un modelo pequeño contaba distinto que la herramienta, inventaba apartados de gravedad y puertos abiertos, y presentaba un falso positivo de rkhunter como un posible minero. Ahora:
+- **rkhunter agrupa por causa y comprueba más avisos.**
+  - **Cuentas nuevas**: el usuario y el grupo de una misma cuenta son un solo hallazgo. Si es una cuenta de servicio (UID de sistema, sin shell para entrar), es el falso positivo de un paquete recién instalado y se propone actualizar la base (`--propupd`); si puede entrar en el equipo, se revisa.
+  - **Memoria compartida grande**: de cada proceso dice qué programa es, de qué paquete y si tiene algo sospechoso. El de un paquete es falso positivo; el resto se revisa con su PID. Explica que el «1 MB permitido» es el umbral de aviso de rkhunter, no un límite del sistema.
+  - **`/dev`**: solo `/dev/shm` es falso positivo (`sem.mp-*` son semáforos de Python `multiprocessing`); lo que haya fuera se revisa.
+  - **`silence_known`**: las líneas de `/etc/rkhunter.conf.local` para silenciar los falsos positivos ya comprobados (`ALLOWIPCPROC`, `SCRIPTWHITELIST`, `ALLOWHIDDENDIR/FILE`, `ALLOWDEVFILE`).
+- **Los resultados le dicen al modelo qué decir**: `run_scanner` indica cuántos hallazgos hay exactamente para revisar, y `security_overview`/`full_audit` traen un `verdict` con los recuentos y los puertos abiertos a la red («ningún puerto TCP abierto, tampoco SSH»).
+- **Prompt**: los números y las gravedades son los de la herramienta (sin apartados inventados ni hallazgos juntados o separados); no decir que el usuario instaló algo; no mencionar «minero» o «rootkit» sin comprobarlo antes; el nombre del usuario del equipo, para que no tome sus procesos por los de un intruso.
+- **Si le pide al usuario que use una herramienta** («revisa el proceso con process_info»), la app le pide una vez que la llame él y corrija la respuesta.
+
 ### 1.38
 Endurecimiento de seguridad tras una auditoría externa. Hay que **reinstalar el puente en Blender** («Instalar en Blender», con Blender cerrado): el modo autónomo exige el puente 2.2.
 - **Editar un archivo ya no puede escribir fuera de las carpetas permitidas.** El temporal de la escritura tenía un nombre fijo (`.archivo.nm-tmp`) y se escribía siguiendo enlaces: un enlace con ese nombre, preparado en la carpeta, desviaba la edición (y el deshacer) a cualquier archivo de tu usuario. Ahora el temporal tiene un nombre aleatorio y se crea en exclusiva (`mkstemp`), y los permisos se copian sin tocar nada más.

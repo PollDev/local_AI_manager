@@ -1148,3 +1148,80 @@ def test_which_no_usa_el_path_heredado(tmp_path, monkeypatch):
     assert sa.Env().which("sshd") is None
     monkeypatch.setattr(sa, "SAFE_PATH", str(fake))
     assert sa.Env().which("sshd") == str(fake / "sshd")
+
+
+# ============================ 1.39: rkhunter agrupado por causa y respuestas fieles a los datos
+RKH2 = """Warning: The following suspicious (large) shared memory segments have been found:
+         Process: /usr/libexec/fondo-escritorio    PID: 1758    Owner: usuario    Size: 512MB (configured size allowed: 1.0MB)
+         Process: /home/usuario/.cache/x    PID: 1800    Owner: usuario    Size: 256MB (configured size allowed: 1.0MB)
+Warning: User 'servicio' has been added to the passwd file.
+Warning: Group 'servicio' has been added to the group file.
+Warning: User 'intruso' has been added to the passwd file.
+Warning: Suspicious file types found in /dev:
+         /dev/shm/sem.mp-abc123: data
+         /dev/shm/sem.mp-def456: data
+Warning: Suspicious file types found in /dev:
+         /dev/raro: data
+Warning: Hidden directory found: /etc/.java""".splitlines()
+
+
+def test_rkhunter_agrupa_y_comprueba(env):
+    chk_env(env)
+    env.add_proc(1758, "fondo-escritorio", "/usr/bin/fondo-escritorio",
+                 exe="/usr/libexec/fondo-escritorio")
+    env.add_proc(1800, "x", "/home/usuario/.cache/x", exe="/home/usuario/.cache/x")
+    env.write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n"
+              "servicio:x:123:128::/var/lib/servicio:/bin/false\n"
+              "intruso:x:1001:1001::/home/intruso:/bin/bash\n")
+
+    def dpkg(cmd, _i):
+        own = {"/usr/libexec/fondo-escritorio": "escritorio-daemon"}
+        return 0, "".join(f"{own[p]}: {p}\n" for p in cmd[2:] if p in own), ""
+    env.programs["dpkg"] = dpkg
+    t = make_tools(env, helper=lambda args, **k: json.dumps({"rkhunter": {"raw_lines": RKH2}}))
+    r = t.call("run_scanner", {"name": "rkhunter"})
+    rev = r["review"]
+    # usuario y grupo de una cuenta de servicio: UN falso positivo, con la base como arreglo
+    assert not any(x.get("account") == "servicio" for x in rev)
+    fps = " ".join(g["why"] for g in r["known_false_positives"])
+    assert "«servicio»" in fps and "passwd y group" in fps and r["fix"]["action"] == \
+        "update_scanner_baseline"
+    # una cuenta con shell de verdad sí se revisa
+    assert [x["account"] for x in rev if x.get("account")] == ["intruso"]
+    # memoria compartida: la del paquete es falso positivo; la otra, a revisar con su PID
+    assert "escritorio-daemon" in fps and "umbral de aviso de rkhunter" in fps
+    shm = next(x for x in rev if x.get("pid") == 1800)
+    assert "process_info(1800)" in shm["detail"]
+    # /dev: /dev/shm es normal (semáforos de Python); fuera de /dev/shm, a revisar
+    assert "multiprocessing" in fps and any("/dev/raro" in x["line"] for x in rev)
+    assert len(rev) == 3 and r["summary"].startswith("3 para revisar")
+    assert "EXACTAMENTE 3 hallazgos" in r["note"] and "llámalo TÚ" in r["note"]
+    lines = r["silence_known"]["lines"]
+    assert "ALLOWIPCPROC=/usr/libexec/fondo-escritorio" in lines
+    assert "ALLOWDEVFILE=/dev/shm/sem.mp-*" in lines and "ALLOWHIDDENDIR=/etc/.java" in lines
+    assert not any("/home/usuario" in x for x in lines)
+
+
+def test_veredicto_de_la_auditoria_y_prompt(env, monkeypatch):
+    env.add_proc(10, "bash", "bash", exe="/usr/bin/bash")
+    r = make_tools(env).call("security_overview", {})
+    c = r["counts"]
+    assert r["verdict"].startswith(f"{c['alta']} alta, {c['media']} media, {c['baja']} baja.")
+    monkeypatch.setattr(sa, "analyze_all", lambda *a, **k: [])
+    r = make_tools(env).call("security_overview", {})
+    assert "No hay ningún problema" in r["verdict"] and "tampoco SSH" in r["verdict"]
+    p = st.sec_system_prompt(user="usuario")
+    assert "«usuario»" in p and "LOS NÚMEROS Y LAS GRAVEDADES" in p
+    assert "llámala tú" in p and "que instaló el usuario" not in p
+
+
+def test_no_manda_al_usuario_a_usar_herramientas(win, monkeypatch):
+    tab = win.system_assistant
+    sent = []
+    monkeypatch.setattr(tab, "_start_turn", lambda text, **k: sent.append((text, k)))
+    tab._sys_nudged = False
+    assert tab._sys_nudge("Revisa el proceso con `process_info` (PID: 1758).", [])
+    from PySide6.QtWidgets import QApplication
+    QApplication.processEvents()
+    assert "process_info" in sent[0][0] and "llamas TÚ" in sent[0][0]
+    assert not tab._sys_nudge("usa check_file", [])                    # solo una vez

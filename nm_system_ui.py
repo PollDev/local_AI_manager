@@ -323,13 +323,28 @@ class SystemTabMixin:
         r"desactivado|cambiado|eliminado)|terminad[oa] el proceso|ya (?:est[áa]n? |he )"
         r"(?:terminad|aplicad|instalad|bloquead|desactivad|hech))", re.I)
 
+    # herramientas de consulta que el asistente debe llamar él, no pedirle al usuario
+    _TOOLREF = re.compile(r"\b(process_info|check_file|read_system_file|list_processes|"
+                          r"network_connections|persistence_check|login_activity|"
+                          r"system_config)\b")
+
     def _sys_nudge(self, last: str, new_plan: list) -> bool:
         """Si el asistente acaba dándole al usuario comandos que tienen acción en el plan, sin
-        proponer nada, se le pide UNA vez por mensaje que lo proponga. Devuelve True si ha
-        relanzado el turno."""
-        if new_plan or getattr(self, "_sys_nudged", False) or not self._CMDS.search(last):
+        proponer nada, o le pide que use una herramienta que puede llamar él, se le pide UNA vez
+        por mensaje que lo haga. Devuelve True si ha relanzado el turno."""
+        if getattr(self, "_sys_nudged", False) or getattr(self.worker, "stop_flag", False):
             return False
-        if getattr(self.worker, "stop_flag", False):
+        tool = self._TOOLREF.search(last or "")
+        if tool:
+            self._sys_nudged = True
+            QTimer.singleShot(0, lambda: self._start_turn(
+                f"(Nota del sistema: le has pedido al usuario que use {tool.group(1)}, pero esa "
+                "herramienta la llamas TÚ. Llámala ahora con lo que hay que comprobar y corrige tu "
+                "respuesta con lo que salga, diciendo en una frase qué cambia. No le nombres "
+                "herramientas al usuario.)",
+                shown=f"🔧 Le pido que compruebe él mismo con {tool.group(1)}…"))
+            return True
+        if new_plan or not self._CMDS.search(last):
             return False
         self._sys_nudged = True
         QTimer.singleShot(0, lambda: self._start_turn(

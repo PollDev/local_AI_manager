@@ -1488,27 +1488,77 @@ def annotate_chkrootkit(lines: list[str], proc_of, package_of_paths) -> dict:
             "known_false_positives": fps, "unclassified": other[:15], "noise_lines": noise}
 
 
-def annotate_rkhunter(lines: list[str], package_of_paths) -> dict:
-    """Clasifica los avisos de rkhunter --rwo (cada «Warning:» con sus líneas siguientes)."""
+SHM_RE = re.compile(r"Process:\s*(\S+).*?PID:\s*(\d+)(?:.*?Owner:\s*(\S+))?"
+                    r"(?:.*?Size:\s*([\d.]+\s*[KMGT]?i?B))?", re.I)
+ACCOUNT_RE = re.compile(r"(User|Group) '([^']{1,64})' has been (added to|removed from) the "
+                        r"(?:passwd|group) file", re.I)
+NOLOGIN = ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false")
+
+
+def account_of(env: Env, name: str) -> dict | None:
+    """La cuenta «name» según /etc/passwd del sistema mirado (no la del proceso)."""
+    for ln in (_read(env.path("/etc/passwd")) or "").splitlines():
+        f = ln.split(":")
+        if len(f) >= 7 and f[0] == name:
+            try:
+                return {"uid": int(f[2]), "home": f[5], "shell": f[6]}
+            except ValueError:
+                return None
+    return None
+
+
+def _system_account(acc: dict | None) -> bool:
+    """Cuenta de servicio: UID de sistema y sin shell para entrar."""
+    return bool(acc) and acc["uid"] < 1000 and acc["shell"] in NOLOGIN
+
+
+def _shm_verdict(exe: str, pid: int, owner: str, size: str, proc, pkg: dict) -> tuple[str, str]:
+    where = f"{exe} (PID {pid}, usuario {owner or '?'}, {size or 'tamaño ?'})"
+    limit = ("el «1 MB permitido» es el umbral de aviso de rkhunter, no un límite del sistema")
+    if proc is None:
+        return "review", f"{where}: el proceso ya no existe y no se puede comprobar; {limit}"
+    serious = [f for f in proc.get("flags", []) if f]
+    if not serious and exe in pkg:
+        return "fp", (f"{where} es del paquete «{pkg[exe]}»: los escritorios y programas "
+                      "gráficos (fondos de escritorio, Xorg, navegadores) comparten imágenes en "
+                      f"memoria y pasan de largo ese tamaño; {limit}")
+    extra = f" (avisos: {'; '.join(serious)})" if serious else ""
+    return "review", (f"{where}{extra} no es de ningún paquete: examínalo tú con "
+                      f"process_info({pid}) antes de responder; {limit}")
+
+
+def annotate_rkhunter(lines: list[str], package_of_paths, proc_of=None, account_of=None) -> dict:
+    """Clasifica los avisos de rkhunter --rwo (cada «Warning:» con sus líneas siguientes).
+    proc_of(pid) → dict del proceso (name, exe, cmdline, flags) o None; account_of(nombre) →
+    {"uid", "home", "shell"} o None. Cada hallazgo de «review» es UNO aunque rkhunter lo diga
+    en varias líneas (p. ej. el usuario y el grupo de una misma cuenta)."""
+    proc_of = proc_of or (lambda _pid: None)
+    account_of = account_of or (lambda _name: None)
     warns = []
     for ln in lines:
         if ln.lstrip().startswith("Warning:"):
             warns.append([ln.strip()[8:].strip()])
         elif warns:
             warns[-1].append(ln.strip())
-    files = []
+    files, shm = [], []
     for w in warns:
         for x in w:
             m = re.match(r"^File:\s+(/\S+)", x)
             if m:
                 files.append(m.group(1))
-    pkg = package_of_paths(sorted(set(files)))
+            m = SHM_RE.search(x)
+            if m and re.search(r"shared memory", w[0], re.I):
+                shm.append(m.group(1))
+    pkg = package_of_paths(sorted(set(files) | set(shm)))
     review, groups, fix = [], {}, None
+    allow: list[str] = []                       # líneas para /etc/rkhunter.conf.local
+    accounts: dict[str, dict] = {}              # nombre → {"files": [...], "text": ...}
     for w in warns:
         head, text = w[0], " ".join(w)[:300]
         f = next((re.match(r"^File:\s+(/\S+)", x).group(1) for x in w
                   if re.match(r"^File:\s+/", x)), None)
-        hidden = re.search(r"Hidden (?:file|directory) found: (/[^:\s]+)", head)
+        hidden = re.search(r"Hidden (file|directory) found: (/[^:\s]+)", head)
+        acc = ACCOUNT_RE.search(head)
         if re.search(r"file properties have changed", head, re.I):
             if f and f in pkg:
                 _fp_group(groups, "Propiedades cambiadas en programas de paquetes: pasa tras "
@@ -1516,33 +1566,91 @@ def annotate_rkhunter(lines: list[str], package_of_paths) -> dict:
                 fix = PROPUPD_FIX
             else:
                 review.append({"line": text, "detail": "un programa del sistema ha cambiado y no "
-                               "se sabe de qué paquete es: míralo con check_file"})
+                               "se sabe de qué paquete es: examínalo tú con check_file"})
+        elif acc:
+            a = accounts.setdefault(acc.group(2), {"files": [], "lines": [],
+                                                   "removed": False})
+            a["files"].append("passwd" if acc.group(1).lower() == "user" else "group")
+            a["lines"].append(head[:150])
+            a["removed"] |= acc.group(3).lower().startswith("removed")
+        elif re.search(r"shared memory segments", head, re.I):
+            segs = [m for m in (SHM_RE.search(x) for x in w[1:]) if m]
+            if not segs:
+                review.append({"line": text, "detail": "segmentos de memoria compartida "
+                               "grandes sin detalle del proceso: mira el log de rkhunter"})
+            for m in segs:
+                exe, pid, owner, size = m.group(1), int(m.group(2)), m.group(3) or "", m.group(4)
+                verdict, why = _shm_verdict(exe, pid, owner, size or "", proc_of(pid), pkg)
+                if verdict == "fp":
+                    _fp_group(groups, "Memoria compartida grande de un programa instalado: "
+                              + why, m.group(0))
+                    allow.append(f"ALLOWIPCPROC={exe}")
+                else:
+                    review.append({"line": m.group(0)[:240], "pid": pid,
+                                   "detail": "Memoria compartida grande: " + why})
+        elif re.search(r"replaced by a script", head) and RKH_SCRIPT_OK.search(head):
+            _fp_group(groups, "programas que en Debian/Ubuntu son scripts (lwp-request, egrep, "
+                      "which…): falso positivo conocido", text)
+            m = re.search(r"command '(/[^']+)'", head)
+            if m:
+                allow.append(f"SCRIPTWHITELIST={m.group(1)}")
         elif re.search(r"rkhunter\.dat|stored properties|propupd|No file properties", text, re.I):
             _fp_group(groups, "rkhunter aún no tiene su base de referencia: hay que crearla "
                       "(--propupd) justo después de instalarlo", text)
             fix = PROPUPD_FIX
-        elif re.search(r"replaced by a script", head) and RKH_SCRIPT_OK.search(head):
-            _fp_group(groups, "programas que en Debian/Ubuntu son scripts (lwp-request, egrep, "
-                      "which…): falso positivo conocido", text)
-        elif hidden and (RKH_HIDDEN_OK.match(hidden.group(1)) or hidden.group(1) in
-                         package_of_paths([hidden.group(1)])):
+        elif hidden and (RKH_HIDDEN_OK.match(hidden.group(2)) or hidden.group(2) in
+                         package_of_paths([hidden.group(2)])):
             _fp_group(groups, "archivos ocultos conocidos del sistema (/etc/.java, "
                       "/etc/.updated, copias de resolv.conf…)", text)
+            allow.append(f"ALLOWHIDDEN{'DIR' if hidden.group(1) == 'directory' else 'FILE'}="
+                         f"{hidden.group(2)}")
         elif re.search(r"Suspicious file types found in /dev", head):
-            _fp_group(groups, "archivos en /dev/shm de navegadores y del sonido: normalmente "
-                      "es un falso positivo", text)
+            devs = [x.split(":")[0] for x in w[1:] if x.startswith("/dev/")]
+            outside = [d for d in devs if not d.startswith("/dev/shm/")]
+            if outside:
+                review.append({"line": text, "detail": "archivos raros en /dev fuera de "
+                               "/dev/shm: examínalos tú con check_file"})
+            else:
+                _fp_group(groups, "archivos de memoria compartida en /dev/shm (sem.mp-* son "
+                          "semáforos de Python multiprocessing; también navegadores y sonido): "
+                          "falso positivo conocido", text)
+                for pre in sorted({re.sub(r"[^-./]+$", "", d) for d in devs}):
+                    if pre.startswith("/dev/shm/") and pre[-1] in "-." and len(pre) > 10:
+                        allow.append(f"ALLOWDEVFILE={pre}*")
         elif re.search(r"SSH and rkhunter configuration|configuration options should be the same",
                        head, re.I):
             _fp_group(groups, "la configuración de SSH no coincide con la de rkhunter: no es "
                       "un riesgo", text)
         else:
             review.append({"line": text, "detail": "aviso de rkhunter: compruébalo"})
+    for name, a in accounts.items():
+        info = account_of(name)
+        where = " y ".join(x for x in ("passwd", "group") if x in a["files"])
+        if not a["removed"] and _system_account(info):
+            _fp_group(groups, f"cuenta de servicio «{name}» nueva en {where} (UID {info['uid']}, "
+                      f"sin shell para entrar, carpeta {info['home']}): la crea un paquete al "
+                      "instalarse; rkhunter avisa de toda alta desde su último --propupd",
+                      "; ".join(a["lines"]))
+            fix = PROPUPD_FIX
+        else:
+            state = ("ya no existe" if info is None else
+                     f"UID {info['uid']}, shell {info['shell']}, carpeta {info['home']}")
+            what = "quitada de" if a["removed"] else "añadida a"
+            review.append({"line": "; ".join(a["lines"])[:300], "account": name,
+                           "detail": f"cuenta «{name}» {what} {where} ({state}): puede entrar en "
+                                     "el equipo; pregunta al usuario si la creó él"})
     fps = sorted(groups.values(), key=lambda g: -g["count"])
     out = {"summary": f"{len(review)} para revisar, {sum(g['count'] for g in fps)} falsos "
                       "positivos conocidos", "review": review[:30],
            "known_false_positives": fps, "n_warnings": len(warns)}
     if fix:
         out["fix"] = fix
+    if allow:
+        out["silence_known"] = {
+            "file": "/etc/rkhunter.conf.local",
+            "lines": sorted(set(allow)),
+            "note": "Para que rkhunter deje de avisar de estos falsos positivos ya comprobados. "
+                    "Se añaden con sudo y se valida con «sudo rkhunter -C»."}
     return out
 
 
